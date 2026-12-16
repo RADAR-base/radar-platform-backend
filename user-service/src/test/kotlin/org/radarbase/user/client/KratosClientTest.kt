@@ -176,7 +176,7 @@ class KratosClientTest {
 
     @Test
     fun `kratos errors are 503, never an empty answer`() =
-        runBlocking {
+        runBlocking<Unit> {
             val failing = clientAnswering(HttpStatusCode.InternalServerError, "{}")
             assertThrows<ServiceUnavailableException> { failing.getIdentities() }
             assertThrows<ServiceUnavailableException> { failing.getIdentity("x") }

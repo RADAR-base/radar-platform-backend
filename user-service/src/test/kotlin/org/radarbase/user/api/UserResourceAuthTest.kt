@@ -103,6 +103,8 @@ class UserResourceAuthTest {
             // A participant enrolled in p1 and p2 (R49).
             participant("k-s4", "sub-4", "p1", roles = listOf("p1:ROLE_PARTICIPANT", "p2:ROLE_PARTICIPANT")),
             participant("k-s1", "sub-1", "p1", "p0-former"),
+            // Enrolled in p1 by Kratos, but no participant role anywhere; Keto links it to p2 only.
+            participant("k-s5", "sub-5", "p1"),
             // Traits are the participant's to edit: they claim sub-1, MP linked the identity to sub-2.
             participant("k-s2", "sub-2", "p1", traitsLogin = "sub-1"),
             participant("k-s3", null, "p1"),
@@ -132,6 +134,7 @@ class UserResourceAuthTest {
         tuple("Subject", "sub-4", "self", "sub-4")
         tuple("Subject", "sub-1", "project", subjectSet = "Project" to "p1")
         tuple("Subject", "sub-1", "self", "sub-1")
+        tuple("Subject", "sub-5", "project", subjectSet = "Project" to "p2")
     }
 
     @AfterAll
@@ -159,6 +162,7 @@ class UserResourceAuthTest {
         coEvery { radar.updateUser(any(), any(), any()) } answers { thirdArg() }
         coEvery { radar.getParticipant(any(), "sub-1") } returns radarUser("sub-1", "k-s1", project = "p1")
         coEvery { radar.getParticipant(any(), "sub-4") } returns radarUser("sub-4", "k-s4", project = "p1")
+        coEvery { radar.getParticipant(any(), "sub-5") } returns radarUser("sub-5", "k-s5", project = "p1")
         coEvery { radar.updateParticipant(any(), any(), any()) } answers { thirdArg() }
         coEvery { kratos.getIdentity(any()) } answers { identities[firstArg()] }
         coEvery { kratos.getIdentityByEmail(any()) } answers {
@@ -408,6 +412,15 @@ class UserResourceAuthTest {
         assertEquals(200, put("project/p1/participants/k-s4", """{"state":"inactive"}""", jwks.user("root")).status)
         // Its own email stays its own to change (R41).
         assertEquals(200, put("project/p1/participants/k-s4", """{"email":"s4-new@example.org"}""", jwks.user("sub-4")).status)
+    }
+
+    @Test
+    fun participant_moves_are_checked_on_the_path_project_even_without_role_data() {
+        // bob holds Subject:sub-5#SUBJECT_UPDATE through p2, but nothing on p1, the path project.
+        assertEquals(403, put("project/p1/participants/k-s5", """{"state":"inactive"}""", jwks.user("bob")).status)
+        assertNoWrites()
+        // No role data is not a deny: p1 staff still edit a participant whose roles are gone (discontinued).
+        assertEquals(200, put("project/p1/participants/k-s5", """{"state":"inactive"}""", jwks.user("root")).status)
     }
 
     @Test

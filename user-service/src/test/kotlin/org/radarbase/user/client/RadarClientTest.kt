@@ -16,6 +16,10 @@ import io.mockk.mockk
 import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -281,7 +285,7 @@ class RadarClientTest {
 
     @Test
     fun `MP errors are 503, never an empty list`() =
-        runBlocking {
+        runBlocking<Unit> {
             every { ktorClientFactory.createClient(any(), any(), any()) } returns
                 HttpClient(MockEngine { respond(ByteReadChannel("{}"), HttpStatusCode.BadGateway) }) {
                     install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
@@ -291,6 +295,25 @@ class RadarClientTest {
             assertThrows<ServiceUnavailableException> { failing.getParticipants("p1") }
             assertThrows<ServiceUnavailableException> { failing.getParticipant("p1", "s") }
             assertThrows<ServiceUnavailableException> { failing.getProjects() }
+        }
+
+    @Test
+    fun `an MP user without roles is a 503, not a user with no roles`() =
+        runBlocking<Unit> {
+            // N-3: the role-scope checks (R34, R49) must never read missing role data as "no roles".
+            val fixture = KtorClientFactory.json.parseToJsonElement(javaClass.getResource("/mp/user-dto.json")!!.readText()).jsonArray
+            val noRoles = JsonArray(fixture.map { JsonObject(it.jsonObject - "roles") }).toString()
+            every { ktorClientFactory.createClient(any(), any(), any()) } returns
+                HttpClient(
+                    MockEngine {
+                        respond(ByteReadChannel(noRoles), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    },
+                ) {
+                    install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+                }
+            val client = RadarClient(config, ktorClientFactory, mockk(relaxed = true))
+            assertThrows<ServiceUnavailableException> { client.getUsers("p1") }
+            assertThrows<ServiceUnavailableException> { client.getParticipants("p1") }
         }
 
     @Test

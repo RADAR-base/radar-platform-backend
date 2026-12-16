@@ -5,8 +5,11 @@ import jakarta.inject.Singleton
 import jakarta.ws.rs.BadRequestException
 import jakarta.ws.rs.ClientErrorException
 import jakarta.ws.rs.NotFoundException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.radarbase.user.client.KratosClient
 import org.radarbase.user.client.RadarClient
@@ -199,7 +202,7 @@ class UserServiceImpl
                     put("roles", buildJsonArray { user.roles.forEach { add(it.toManagementPortal(projectIds, organizationIds)) } })
                 }
             val response = radarClient.createUserRaw(project, body.toString())
-            if (response.status in 200..299) return response
+            if (response.status in 200..299) return response.copy(body = response.body?.let(::createdUserView))
             val requestId = UUID.randomUUID().toString()
             logger.warn("mp_create_user_failed status={} request_id={}", response.status, requestId)
             val error =
@@ -209,6 +212,12 @@ class UserServiceImpl
                     put("request_id", requestId)
                 }
             return ManagementPortalProxyResponse(if (response.status in 400..499) response.status else 502, error.toString())
+        }
+
+        /** Upstream MP answers with its User entity, resetKey included: pass on only these fields (N-2). */
+        private fun createdUserView(body: String): String {
+            val user = Json.parseToJsonElement(body).jsonObject
+            return JsonObject(user.filterKeys { it in CREATED_USER_FIELDS }).toString()
         }
 
         override suspend fun triggerRecoveryEmail(request: TriggerRecoveryEmailRequest): Boolean {
@@ -307,6 +316,8 @@ class UserServiceImpl
 
         companion object {
             const val PARTICIPANT_SCHEMA_ID = "subject"
+            private val CREATED_USER_FIELDS =
+                setOf("id", "login", "firstName", "lastName", "email", "activated", "langKey", "roles", "identity")
         }
     }
 

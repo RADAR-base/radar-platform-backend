@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.radarbase.user.client.KratosClient
 import org.radarbase.user.client.RadarClient
@@ -51,6 +52,23 @@ class UserServiceImplCreateUserTest {
             assertEquals("1", roles[0].getValue("projectId").jsonPrimitive.content)
             assertEquals("5", roles[1].getValue("organizationId").jsonPrimitive.content)
             coVerify(exactly = 0) { kratosClient.createIdentity(any()) }
+        }
+
+    @Test
+    fun `only an allowlist of MP's created User comes back`() =
+        runBlocking {
+            // Upstream MP answers with its User entity, which serializes resetKey (N-2).
+            val mpUser =
+                """{"id":7,"login":"l","firstName":"F","lastName":"L","email":"n@example.org","activated":false,"langKey":"en",
+                "resetKey":"secret-reset","resetDate":"2026-12-16T00:00:00Z","activationKey":"secret-act","password":"hash",
+                "passwordHash":"h","identity":"k-7","authorities":[],"roles":[{"id":1}],"createdBy":"admin"}"""
+            coEvery { radarClient.createUserRaw(any(), any()) } returns ManagementPortalProxyResponse(201, mpUser)
+            val response = userService.createUser("p1", NewUser(email = "n@example.org"))
+            assertEquals(201, response.status)
+            val json = Json.parseToJsonElement(response.body!!).jsonObject
+            assertEquals(setOf("id", "login", "firstName", "lastName", "email", "activated", "langKey", "roles", "identity"), json.keys)
+            assertTrue(json.keys.none { it == "resetKey" || it == "activationKey" || it.startsWith("password") })
+            assertFalse("secret" in response.body!!)
         }
 
     @Test

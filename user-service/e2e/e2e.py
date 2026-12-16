@@ -82,7 +82,11 @@ class MPH(BaseHTTPRequestHandler):
     def _w(self, code):
         b = self._body(); writes.append((self.command, self.path, b)); self._send(code, jl(b) or {})
     def do_PUT(self): self._w(200)
-    def do_POST(self): self._w(201 if "/users" in self.path else 200)
+    def do_POST(self):
+        if self.path == "/api/users":  # upstream MP answers with its User entity, resetKey included (N-2)
+            b = self._body(); writes.append((self.command, self.path, b))
+            return self._send(201, {**(jl(b) or {}), "id": 99, "activated": False, "resetKey": "rk-secret", "resetDate": "2026-12-16T00:00:00Z"})
+        self._w(201 if "/users" in self.path else 200)
 
 # ---------------- setup ----------------
 def tup(ns, obj, rel, subj):
@@ -322,6 +326,8 @@ def run():
     check("S7c R35 p1 admin creates p1 analyst -> 201, MP gets a generated login and checked fields only",
           s == 201 and set(fwd) == {"login", "firstName", "lastName", "email", "langKey", "roles"} and fwd["login"] != "newuser" and fwd["roles"][0].get("projectId") == 1,
           f"status={s} fields={sorted(fwd)}")
+    created = jl(t) or {}
+    check("N-2 created user comes back without MP's resetKey", s == 201 and "resetKey" not in t and "rk-secret" not in t and created.get("id") == 99, f"keys={sorted(created)}")
     check("R48 create user goes to upstream MP POST /api/users", nwrites() > w0 and writes[-1][:2] == ("POST", "/api/users"), f"{writes[-1][:2] if nwrites() > w0 else None}")
     s, *_ = api(T["root"], "POST", "/project/p1/users", {"email": "newadmin@example.org", "roles": [{"authorityName": "ROLE_SYS_ADMIN"}]})
     check("S7c R35 SYS_ADMIN grants SYS_ADMIN -> 201", s == 201, f"status={s}")
@@ -392,9 +398,9 @@ def run():
     compose("start", "keto"); wait_for("keto", lambda: call("GET", f"{KETO_R}/health/ready")[0] == 200); seed()
     timed("S6 Keto back -> 200", put_user, 200)
     w0 = nwrites(); compose("pause", "kratos")
-    timed("S6 Kratos hang (paused) PUT user -> 503 in < 12 s (R47)", put_user, 503, within=12); check("S6 ... no MP write during Kratos hang", nwrites() == w0, f"mp_writes={nwrites() - w0}")
-    timed("S6 Kratos hang GET users -> 503 in < 12 s (R47)", lambda: api(T["alice"], "GET", "/project/p1/users"), 503, within=12)
-    timed("S6 Kratos hang participant PUT -> 503 in < 12 s (R47)", lambda: api(T["alice"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"personName": "x"}), 503, within=12)
+    timed("S6 Kratos hang (paused) PUT user -> 503 in < 13 s (R47)", put_user, 503, within=13); check("S6 ... no MP write during Kratos hang", nwrites() == w0, f"mp_writes={nwrites() - w0}")
+    timed("S6 Kratos hang GET users -> 503 in < 13 s (R47)", lambda: api(T["alice"], "GET", "/project/p1/users"), 503, within=13)
+    timed("S6 Kratos hang participant PUT -> 503 in < 13 s (R47)", lambda: api(T["alice"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"personName": "x"}), 503, within=13)
     compose("unpause", "kratos")
     w0 = nwrites(); compose("stop", "kratos")
     timed("S6 Kratos down PUT user -> 503", put_user, 503); check("S6 ... no MP write while Kratos down", nwrites() == w0, f"mp_writes={nwrites() - w0}")

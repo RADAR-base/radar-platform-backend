@@ -214,7 +214,7 @@ class UserResource
             if (updateRequest.movesAccount && !isSelf) {
                 if (identity.isService) throw ForbiddenException()
                 // Staff of every project the participant is enrolled in (R49).
-                requireEveryParticipantProject(identity, current.kratosInfo, current.radarInfo)
+                requireEveryParticipantProject(identity, current.kratosInfo, current.radarInfo, project)
             }
             userService.updateParticipant(project, current, updateRequest).toParticipant()
         }
@@ -278,16 +278,15 @@ class UserResource
             }
         }
 
+        /** [pathProject] always counts, so a participant missing from the role data is still checked there. */
         private suspend fun requireEveryParticipantProject(
             identity: GatewayIdentity,
             kratos: KratosUser?,
             radar: RadarUser?,
+            pathProject: String? = null,
         ) {
-            for ((namespace, obj) in roleScopes(
-                kratos,
-                radar,
-                participantOnly = true,
-            )) keto.require(namespace, obj, Permits.SUBJECT_UPDATE, identity)
+            val scopes = roleScopes(kratos, radar, participantOnly = true) + listOfNotNull(pathProject?.let { Namespaces.PROJECT to it })
+            for ((namespace, obj) in scopes) keto.require(namespace, obj, Permits.SUBJECT_UPDATE, identity)
         }
 
         /** Recovery hands over the account: allowed to whoever may update the identity behind [email]. Unknown is a deny. */

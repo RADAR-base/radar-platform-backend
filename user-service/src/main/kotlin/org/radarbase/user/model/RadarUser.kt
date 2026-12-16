@@ -13,7 +13,8 @@ data class RadarUser(
     val dateOfBirth: String? = null,
     val enrollmentDate: String? = null,
     val personName: String? = null,
-    val roles: List<RadarRole> = emptyList(),
+    // No default: missing role data must fail the call, never read as "no roles" (R34, R49).
+    val roles: List<RadarRole>,
     val sources: List<RadarSource> = emptyList(),
     val attributes: Map<String, String> = emptyMap(),
     val login: String,

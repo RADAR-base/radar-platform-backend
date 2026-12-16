@@ -57,7 +57,11 @@ class KtorClientFactoryTest {
 
     @Test
     fun `a GET that times out is retried once`() {
+        val start = System.nanoTime()
         runBlocking { runCatching { client.get("/x") } }
+        // 2 x 1 s + a fixed 200 ms delay; Ktor's default jitter adds up to 1 s more (N-1).
+        val seconds = (System.nanoTime() - start) / 1e9
+        assertTrue(seconds < 2.7, "took $seconds s")
         // At most one retry, whatever is configured (R47).
         assertEquals(2, calls.get())
     }

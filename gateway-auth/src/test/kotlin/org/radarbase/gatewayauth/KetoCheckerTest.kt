@@ -95,7 +95,7 @@ class KetoCheckerTest {
 
     @Test
     fun keto_down_is_503() =
-        KetoChecker("http://127.0.0.1:1").use { dead ->
+        KetoChecker("http://127.0.0.1:1").use<KetoChecker, Unit> { dead ->
             assertThrows<ServiceUnavailableException> {
                 runBlocking { dead.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
             }

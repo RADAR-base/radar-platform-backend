@@ -30,9 +30,9 @@ class KtorClientFactory {
             }
             // Before HttpTimeout, so that each attempt gets its own timeout instead of sharing a cancelled one.
             install(HttpRequestRetry) {
-                // At most one retry, 200 ms after the first try: a hung upstream is a 503 within about 10 s (R47).
+                // At most one retry, exactly 200 ms after the first try (no jitter): a hung GET is a 503 after 10.2 s (R47).
                 maxRetries = maxRetriesCount.coerceIn(0, 1)
-                constantDelay(200)
+                constantDelay(200, randomizationMs = 0)
                 // Only reads are repeated: a POST or PUT that timed out may have been applied.
                 retryIf { request, response -> request.method == HttpMethod.Get && response.status.value >= 500 }
                 retryOnExceptionIf { request, cause ->
