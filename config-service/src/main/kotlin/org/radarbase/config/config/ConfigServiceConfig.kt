@@ -2,6 +2,7 @@ package org.radarbase.config.config
 
 import jakarta.inject.Singleton
 import org.radarbase.config.inject.ConfigJwtEnhancerFactory
+import org.radarbase.gatewayauth.InternalGatewayConfig
 import org.radarbase.jersey.enhancer.EnhancerFactory
 import java.net.URI
 
@@ -10,11 +11,13 @@ data class ConfigServiceConfig(
     val server: ServerConfig = ServerConfig(),
     val logging: LoggingConfig = LoggingConfig(),
     val providers: ProviderConfig = ProviderConfig(),
+    val gateway: InternalGatewayConfig = InternalGatewayConfig(audience = "config-service"),
 ) {
     val resourceConfig: Class<out EnhancerFactory> = ConfigJwtEnhancerFactory::class.java
 
     fun validate() {
         check(URI(server.baseUri).host != null) { "Invalid baseUri: ${server.baseUri}" }
+        gateway.validate()
     }
 
     data class ServerConfig(

@@ -13,7 +13,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
-import io.ktor.http.encodeURLPathPart
+import io.ktor.http.encodeURLParameter
 import io.ktor.http.isSuccess
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
@@ -110,7 +110,7 @@ class RadarClient
                         url(
                             "${config.managementPortal.baseUrl}${radarConfig.endpoints.createUser.replace(
                                 "{projectId}",
-                                projectId.encodeURLPathPart(),
+                                projectId.encodeURLParameter(spaceToPlus = false),
                             )}",
                         )
                         bearer()
@@ -129,7 +129,7 @@ class RadarClient
                     url(
                         "${config.managementPortal.baseUrl}${radarConfig.endpoints.participants.replace(
                             "{projectId}",
-                            projectId.encodeURLPathPart(),
+                            projectId.encodeURLParameter(spaceToPlus = false),
                         )}?size=1000",
                     )
                     bearer()
@@ -144,7 +144,11 @@ class RadarClient
             upstream(logger, "Management Portal", "get_subject") {
                 val response =
                     client.get {
-                        url("${config.managementPortal.baseUrl}${radarConfig.endpoints.participant}/${participantId.encodeURLPathPart()}")
+                        url(
+                            "${config.managementPortal.baseUrl}${radarConfig.endpoints.participant}/${participantId.encodeURLParameter(
+                                spaceToPlus = false,
+                            )}",
+                        )
                         bearer()
                     }
                 if (response.status == HttpStatusCode.NotFound) null else response.requireSuccess().body()
@@ -157,7 +161,7 @@ class RadarClient
         ): RadarUser =
             upstream(logger, "Management Portal", "update_user") {
                 client.put {
-                    url("${usersUrl(projectId)}/${userId.encodeURLPathPart()}")
+                    url("${usersUrl(projectId)}/${userId.encodeURLParameter(spaceToPlus = false)}")
                     bearer()
                     contentType(ContentType.Application.Json)
                     setBody(updatedUser)
@@ -199,7 +203,10 @@ class RadarClient
             }
 
         private fun usersUrl(projectId: String) =
-            "${config.managementPortal.baseUrl}${radarConfig.endpoints.users.replace("{projectId}", projectId.encodeURLPathPart())}"
+            "${config.managementPortal.baseUrl}${radarConfig.endpoints.users.replace(
+                "{projectId}",
+                projectId.encodeURLParameter(spaceToPlus = false),
+            )}"
 
         private suspend fun HttpRequestBuilder.bearer() = header(HttpHeaders.Authorization, "Bearer ${tokenProvider.getToken()}")
     }

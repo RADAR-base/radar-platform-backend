@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Full-stack e2e for task 13, run by run.sh against the compose stack in compose.yml (project kauth-t13-test).
+"""Full-stack e2e for task 13, run by run.sh against the compose stack in compose.yml (project kauth-t13-fix).
 Real: Oathkeeper v26.2.0 with deploy/oathkeeper/platform-backend.yaml, Hydra v2.2.0 (and a second Hydra as a wrong
-issuer), Keto v26.2.0 (Postgres, max_read_depth 10), delegate-api and user-service jars. Stub: MP/Kratos/project-service.
+issuer), Keto v26.2.0 (Postgres, max_read_depth 10), the delegate-api, user-service, project-service, config-service and
+data-sources-service jars. Stub: MP/Kratos/REST sources.
 Prints `ok`/`FAIL` per case and `INFO` lines for measurements; exit status 1 if any case failed."""
 import base64, http.client, http.cookiejar, json, os, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 H = "127.0.0.1"
-GW, OK_API, HYDRA, HYDRA_ADM, KETO_R, KETO_W, MP, EVIL, EVIL_ADM, DELEGATE = 47190, 47191, 47192, 47193, 47194, 47195, 47196, 47198, 47197, 47199
+GW, OK_API, HYDRA, HYDRA_ADM, KETO_R, KETO_W, MP, EVIL, EVIL_ADM, DELEGATE = 47230, 47231, 47232, 47233, 47234, 47235, 47236, 47238, 47237, 47239
 D = "/api/v2/delegate"
-COMPOSE = ["docker", "compose", "-p", "kauth-t13-test", "-f", os.environ["COMPOSE_FILE_PATH"]]
-WEIRD = "my study's é中 100% a?b"
+COMPOSE = ["docker", "compose", "-p", "kauth-t13-fix", "-f", os.environ["COMPOSE_FILE_PATH"]]
+WEIRD = "my study's @x-1_2.v"  # every character MP allows in a project name (^[_'.@A-Za-z0-9- ]*$)
+UNHOLDABLE = "my study's é中 100% a?b"  # MP cannot hold it: 400 everywhere (fix round 1, item 9)
 enc = lambda s: urllib.parse.quote(s, safe="")           # encodeURIComponent-like, '/' and '?' encoded
 enc_seg = lambda s: urllib.parse.quote(s, safe="'")       # what SEP UI sends for a path segment
 failures, rows = [], []
@@ -107,8 +109,9 @@ def cc(cid, aud, scope, method="client_secret_post", **extra):
 
 
 def setup_hydra():
-    for c in [cc("delegate-api", "res_ManagementPortal", "PROJECT.READ", "client_secret_basic"),
-              cc("platform_backend", "res_ManagementPortal", "PROJECT.READ", "client_secret_post"),
+    for c in [dict(cc("delegate-api", "res_ManagementPortal", "PROJECT.READ", "client_secret_basic"), audience=["res_ManagementPortal", "platform-backend"]),
+              dict(cc("platform_backend", "res_ManagementPortal", "PROJECT.READ SUBJECT.READ", "client_secret_post"),
+                   audience=["res_ManagementPortal", "res_restAuthorizer"]),  # data-sources-service asks for both
               cc("agent", "platform-backend", "read"), cc("agent-short", "platform-backend", "read", client_credentials_grant_access_token_lifespan="2s"),
               {"client_id": "web", "client_secret": "e2e-secret", "grant_types": ["authorization_code"], "response_types": ["code"],
                "redirect_uris": ["http://localhost:9/cb"], "audience": ["platform-backend"], "scope": "openid",
@@ -243,20 +246,48 @@ def run():
     s2, t2, _ = expect(ar, "A's admin on unknown (participants via query)", 403, "GET", f"{D}/participants?projectId=NOPE", alice)
     rec(ar, "R58: identical 403 bodies (query)", t1 == t2, f"{t1!r} vs {t2!r}")
     s1, t1, _ = expect(ar, "A's admin on numeric id of B", 403, "GET", f"{D}/participants?projectId=2", alice)
-    s2, t2, _ = expect(ar, "A's admin on unknown numeric id", (403, 404), "GET", f"{D}/participants?projectId=999", alice)
-    info(f"R58 numeric: B(2) -> {s1} {t1!r}; unknown(999) -> {s2} {t2!r} (identical bodies: {t1 == t2})")
+    s2, t2, _ = expect(ar, "A's admin on unknown numeric id", 403, "GET", f"{D}/participants?projectId=999", alice)
+    rec(ar, "R70: numeric id of B and unknown numeric id give identical 403 bodies", t1 == t2, f"{t1!r} vs {t2!r}")
+    s1, t1, _ = expect(ar, "A's admin on B by numeric path id", 403, "GET", f"{D}/projects/2/participants", alice)
+    s2, t2, _ = expect(ar, "A's admin on unknown numeric path id", 403, "GET", f"{D}/projects/999/participants", alice)
+    rec(ar, "R70: identical 403 bodies (numeric path)", t1 == t2, f"{t1!r} vs {t2!r}")
     expect(ar, "A's admin on A by numeric id", 200, "GET", f"{D}/participants?projectId=1", alice, contains="s-A-v1")
-    s, t, _ = expect(ar, "SYS_ADMIN on unknown project name", (200, 400, 404, 500, 502, 503), "GET", f"{D}/projects/NOPE/participants", root)
-    info(f"SYS_ADMIN on unknown project name -> {s} {t[:120]!r}")
-    s, t, _ = expect(ar, "SYS_ADMIN on unknown project name (/projects/NOPE)", (200, 400, 404, 500, 502, 503), "GET", f"{D}/projects/NOPE", root)
-    info(f"SYS_ADMIN GET /projects/NOPE -> {s} {t[:120]!r}")
-    s, t, _ = expect(ar, "SYS_ADMIN on unknown numeric id", (400, 404), "GET", f"{D}/participants?projectId=999", root)
-    info(f"SYS_ADMIN on unknown numeric id -> {s} {t[:120]!r}")
+    expect(ar, "SYS_ADMIN on unknown project name", 404, "GET", f"{D}/projects/NOPE/participants", root)
+    expect(ar, "SYS_ADMIN on unknown project name (/projects/NOPE)", 404, "GET", f"{D}/projects/NOPE", root)
+    expect(ar, "SYS_ADMIN on unknown project name via query", 404, "GET", f"{D}/participants?projectId=NOPE", root)
+    expect(ar, "SYS_ADMIN on unknown numeric id", 404, "GET", f"{D}/participants?projectId=999", root)
+    expect(ar, "SYS_ADMIN on unknown numeric path id", 404, "GET", f"{D}/projects/999/participants", root)
+    # R72: participant routes need the participant in the path project (Keto Subject:pat project A)
+    expect(ar, "A's admin reads pat in A (sources)", 200, "GET", f"{D}/sources/projects/A/participants/pat", alice)
+    s1, t1, _ = expect(ar, "A's admin, B's participant under A's path", 403, "GET", f"{D}/sources/projects/A/participants/s-B-v1", alice)
+    s2, t2, _ = expect(ar, "A's admin, B's project", 403, "GET", f"{D}/sources/projects/B/participants/pat", alice)
+    rec(ar, "R72: participant mismatch is the same 403 body", t1 == t2, f"{t1!r} vs {t2!r}")
+    expect(ar, "participant id that is a query string is 400", 400, "GET", f"{D}/sources/projects/A/participants/{enc('pat?projection=full#')}", alice)
     s, t, _, _ = raw("GET", f"{D}/projects", alice)
     ids = sorted(p["projectId"] for p in json.loads(t)) if s == 200 else t
     rec(ar, "project list filtered to the caller's readable projects", s == 200 and ids == ["1"], f"{s} {ids}")
     s, t, _, _ = raw("GET", f"{D}/projects", root)
-    rec(ar, "project list for SYS_ADMIN is everything MP maps", s == 200 and sorted(p["projectId"] for p in json.loads(t)) == ["1", "2"], f"{s} {t[:100]}")
+    rec(ar, "project list for SYS_ADMIN is everything MP has (real project-service)", s == 200 and sorted(p["projectId"] for p in json.loads(t)) == ["1", "2", "3", "4", "5"], f"{s} {t[:100]}")
+
+    # ---- R75: project-, config- and data-sources-service take only delegate-api's client
+    ar = "r75"
+    for p in ("/project-service/projects", "/project-service/projects/1/participants", "/config-service/projects/A", "/data-sources-service/sources",
+              "/data-sources-service/projects/A/participants/pat/sources"):
+        expect(ar, "no token (Oathkeeper)", 401, "GET", p)
+        expect(ar, "SYS_ADMIN user token", 403, "GET", p, root)
+        expect(ar, "other client (agent)", 403, "GET", p, agent)
+    expect(ar, "delegate-api reaches project-service as itself", 200, "GET", f"{D}/projects/A", alice)
+    expect(ar, "delegate-api reaches data-sources-service as itself", 200, "GET", f"{D}/sources", alice, contains="fitbit")
+    expect(ar, "delegate-api reaches config-service as itself (no study config: 404 passed on)", 404, "GET", f"{D}/config/projects/A", alice)
+    code = ("import urllib.request as u,sys\n"
+            "for url,tok in [('http://project-service:8082/project-service/projects',None),('http://config-service:8083/config-service/projects/A',None),"
+            "('http://data-sources-service:8084/data-sources-service/sources',None),('http://project-service:8082/project-service/projects',sys.argv[1])]:\n"
+            " r=u.Request(url,headers={'Authorization':'Bearer '+tok} if tok else {})\n"
+            " try: print(u.urlopen(r,timeout=10).status)\n"
+            " except Exception as e: print(getattr(e,'code',repr(e)))\n")
+    r = dc("run", "--rm", "--no-deps", "--entrypoint", "python", "mp-stub", "-c", code, root)
+    got = r.stdout.split()
+    rec(ar, "direct calls without Oathkeeper (no token x3, raw Hydra token) are 401", got == ["401", "401", "401", "401"], r.stdout + r.stderr[-200:])
     expect(ar, "A's admin writes in B (group)", 403, "POST", f"{D}/projects/B/groups", alice, {"name": "g"})
     expect(ar, "A's admin writes in B (user)", 403, "POST", f"{D}/users?projectId=B", alice, {"email": "x@example.org"})
     expect(ar, "A's admin config of B", 403, "GET", f"{D}/config/projects/B", alice)
@@ -264,25 +295,29 @@ def run():
 
     # ---- status endpoint
     ar = "status"
-    for name, want in [("A", True), ("B", True), ("PLAN", False), ("ENDED", False), (WEIRD, True)]:
+    for name, want in [("A", True), ("B", True), ("PLAN", False), ("ENDED", False), (WEIRD, True), ("NOPE", False), ("1", False), ("a", False)]:
         s, t, _ = expect(ar, f"status of {name!r} anonymous", 200, "GET", f"{D}/projects/{enc_seg(name)}/status")
         try:
             j = json.loads(t)
-            rec(ar, f"status body for {name!r}", j.get("projectName") == name and j.get("acceptingEnrolment") is want and set(j) == {"projectName", "acceptingEnrolment", "tags"}, t)
+            rec(ar, f"status body for {name!r}", j.get("projectName") == name and j.get("acceptingEnrolment") is want and set(j) == {"projectName", "acceptingEnrolment", "tags"}
+                and (want or j["tags"] == []), t)
         except Exception as e:
             rec(ar, f"status body for {name!r}", False, t)
     s, t, _, _ = raw("GET", f"{D}/projects/A/status")
     rec(ar, "tags split and trimmed", json.loads(t)["tags"] == ["sleep", "covid"], t)
     s, t, _, _ = raw("GET", f"{D}/projects/{enc_seg(WEIRD)}/status")
     rec(ar, "tags [] when absent", json.loads(t)["tags"] == [], t)
-    expect(ar, "unknown project is 404", 404, "GET", f"{D}/projects/NOPE/status")
-    expect(ar, "numeric id is not a name -> 404", 404, "GET", f"{D}/projects/1/status")
-    expect(ar, "case variant of a name is another project -> 404", 404, "GET", f"{D}/projects/a/status")
+    # R71: unknown (NOPE, the numeric id 1, the case variant a) and not-accepting (ENDED) look the same: checked above
+    s1, t1, _, _ = raw("GET", f"{D}/projects/NOPE/status")
+    s2, t2, _, _ = raw("GET", f"{D}/projects/ENDED/status")
+    rec(ar, "R71: unknown and ended differ only in the echoed name", t1.replace("NOPE", "X") == t2.replace("ENDED", "X"), f"{t1} vs {t2}")
+    expect(ar, "a name MP cannot hold is 400", 400, "GET", f"{D}/projects/{enc_seg(UNHOLDABLE)}/status")
     expect(ar, "status of A as the alice token", 200, "GET", f"{D}/projects/A/status", alice)
     # status values: PLANNING -> false, null -> true (WEIRD), ONGOING -> true, ENDED -> false: checked above
     # ---- names through the whole stack
     ar = "names"
-    nm = ["sp ace", "o'brien", "café 中文", "100% sure", "50%25", "a+b", "semi;colon", "q?mark", "a/b", "dot.", "..x"]
+    nm = ["sp ace", "o'brien", "dot.", "..x", "at@x", "u_n-d"]
+    bad = ["café 中文", "100% sure", "50%25", "a+b", "semi;colon", "q?mark", "a%2Fb", "x\x01y"]
     projs = ctl_projects = [{"id": 10 + i, "projectName": n, "projectStatus": "ONGOING", "attributes": {}} for i, n in enumerate(nm)]
     base = [{"id": 1, "projectName": "A", "projectStatus": "ONGOING", "attributes": {"tags": "sleep, covid"}}, {"id": 2, "projectName": "B", "projectStatus": "ONGOING", "attributes": {}}]
     ctl("/__ctl/projects", base + projs)
@@ -290,18 +325,22 @@ def run():
         tup("Project", n, "admins", "dave")
     time.sleep(11)  # MP snapshot TTL 10 s
     for n in nm:
-        slash = "/" in n
-        s, t, _ = expect(ar, f"status {n!r} (path segment)", (404,) if slash else 200, "GET", f"{D}/projects/{enc(n) if not slash else enc(n)}/status")
-        if not slash:
-            rec(ar, f"status echoes {n!r}", json.loads(t).get("projectName") == n, t)
-        s, t, _ = expect(ar, f"dave reads {n!r} participants via query param", (200, 400, 404, 502, 503) if slash else 200, "GET", f"{D}/participants?projectId={enc(n)}", T["dave"], contains="s-")
-        if s == 200:
-            rec(ar, f"user-service saw the exact name {n!r}", f"s-{n}-v1" in t, t[:200])
-        s, t, _ = expect(ar, f"dave reads {n!r} via path", (404,) if slash else 200, "GET", f"{D}/projects/{enc(n)}/participants", T["dave"])
-        s, t, _ = expect(ar, f"alice (A only) denied {n!r}", 403, "GET", f"{D}/participants?projectId={enc(n)}", alice)
+        s, t, _ = expect(ar, f"status {n!r} (path segment)", 200, "GET", f"{D}/projects/{enc(n)}/status")
+        rec(ar, f"status echoes {n!r}", json.loads(t).get("projectName") == n, t)
+        s, t, _ = expect(ar, f"dave reads {n!r} participants via query param", 200, "GET", f"{D}/participants?projectId={enc(n)}", T["dave"], contains="s-")
+        rec(ar, f"user-service saw the exact name {n!r}", f"s-{n}-v1" in t, t[:200])
+        expect(ar, f"dave reads {n!r} via path", 200, "GET", f"{D}/projects/{enc(n)}/participants", T["dave"])
+        expect(ar, f"alice (A only) denied {n!r}", 403, "GET", f"{D}/participants?projectId={enc(n)}", alice)
+    for n in bad:  # never a 500 (fix round 1, item 9); "a/b" (%2F) is two segments to Oathkeeper: 404
+        q = enc(n) if "%2F" not in n else n
+        for who, tk in (("dave", T["dave"]), ("alice", alice), ("root", root)):
+            expect(ar, f"{who}: {n!r} via query param is 400", 400, "GET", f"{D}/participants?projectId={q}", tk)
+        expect(ar, f"{n!r} via path is 400", (404,) if "%2F" in n else 400, "GET", f"{D}/projects/{q}/participants", root)
+        expect(ar, f"status of {n!r}", (404,) if "%2F" in n else 400, "GET", f"{D}/projects/{q}/status")
     ctl("/__ctl/projects", [{"id": 1, "projectName": "A", "projectStatus": "ONGOING", "attributes": {"tags": "sleep, covid"}}, {"id": 2, "projectName": "B", "projectStatus": "ONGOING", "attributes": {}},
                             {"id": 3, "projectName": WEIRD, "projectStatus": None, "attributes": {}}, {"id": 4, "projectName": "PLAN", "projectStatus": "PLANNING", "attributes": {}},
                             {"id": 5, "projectName": "ENDED", "projectStatus": "ENDED", "attributes": {}}])
+    time.sleep(11)  # MP snapshot TTL: delegate-api checks that the project exists
     expect(ar, "carol (admin of the WEIRD project) reads it via query", 200, "GET", f"{D}/participants?projectId={enc(WEIRD)}", carol, contains="s-")
     expect(ar, "carol on A", 403, "GET", f"{D}/participants?projectId=A", carol)
 
@@ -320,8 +359,8 @@ def run():
         for b in (D, ""):
             for tk in (None, root):
                 expect(ar, f"R55 endpoint ({'root' if tk else 'anon'})", 404, m, b + p, tk, {} if m == "POST" else None)
-    for m, p in [("GET", f"{D}/health"), ("GET", f"{D}/health/status"), ("GET", "/user-service/health"), ("GET", "/project-service/projects"),
-                 ("GET", "/config-service/projects/A"), ("GET", "/data-sources-service/sources"), ("GET", "/"), ("GET", "/nope"), ("GET", "/metrics"),
+    for m, p in [("GET", f"{D}/health"), ("GET", f"{D}/health/status"), ("GET", "/user-service/health"), ("GET", "/project-service/health"),
+                 ("GET", "/config-service/health"), ("GET", "/data-sources-service/health"), ("DELETE", "/project-service/projects/A"), ("GET", "/"), ("GET", "/nope"), ("GET", "/metrics"),
                  ("PATCH", f"{D}/users"), ("DELETE", f"{D}/users/x"), ("POST", f"{D}/projects/A/status"), ("PUT", f"{D}/projects/A/status"),
                  ("DELETE", f"{D}/projects/A/status"), ("HEAD", f"{D}/projects/A/status"), ("OPTIONS", f"{D}/projects/A/status"), ("TRACE", f"{D}/projects/A/status"),
                  ("PUT", f"{D}/projects/A/participants"), ("POST", f"{D}/projects/A"), ("DELETE", f"{D}/projects/A/groups"), ("POST", "/user-service/project/A/user/x")]:
@@ -471,6 +510,18 @@ def run():
     ctl("/__ctl/hang", {"on": True})
     for what, (m, p, tk) in mps.items():
         s, t, el = expect(ar, f"MP hung: {what}", 503, m, p, tk, within=10.5)
+    import threading
+    res = []
+    th = [threading.Thread(target=lambda i=i: res.append(raw("GET", f"{D}/projects/flood{i}/status", timeout=30))) for i in range(60)]
+    for x in th:
+        x.start()
+    time.sleep(0.5)
+    expect(ar, "MP hung, 60 status calls in flight: delegate-api health", 200, "GET", f"{D}/health", None, base=DELEGATE, within=2)
+    expect(ar, "MP hung, 60 status calls in flight: source catalog (no MP)", 200, "GET", f"{D}/sources", alice, within=3)
+    for x in th:
+        x.join()
+    rec(ar, "MP hung: the 60 status calls are all 503 within the 10 s deadline", len(res) == 60 and all(r[0] == 503 and r[3] <= 11 for r in res),
+        sorted({(r[0], round(r[3])) for r in res}))
     ctl("/__ctl/hang", {"on": False})
     time.sleep(11)
     expect(ar, "MP unhung: status", 200, "GET", f"{D}/projects/B/status")
@@ -482,34 +533,34 @@ def run():
     for what, (m, p, tk) in hs.items():
         s, t, el = expect(ar, f"Hydra stopped: {what}", (200, 503), m, p, tk, within=10.5)
         info(f"Hydra stopped, warm caches: {what} -> {s} in {el:.1f}s")
-    # cold: restart delegate-api and Oathkeeper while Hydra is down
-    dc("restart", "delegate-api", "oathkeeper")
-    wait_for("delegate-api health", lambda: raw("GET", f"{D}/projects/A/status")[0] in (200, 404, 503), 90)
-    time.sleep(2)
-    for what, (m, p, tk) in {"status endpoint, cold (no MP token)": ("GET", f"{D}/projects/B/status", None),
-                             "alice reads A, cold Oathkeeper (no JWKS)": ("GET", f"{D}/participants?projectId=A", alice),
-                             "root reads A, cold Oathkeeper": ("GET", f"{D}/participants?projectId=A", root)}.items():
-        s, t, el = expect(ar, f"Hydra stopped, cold: {what}", 503, m, p, tk, within=10.5)
+    # cold Oathkeeper while Hydra is down: it verifies with the exported JWKS file (fix round 1, item 7)
+    dc("restart", "oathkeeper")
+    wait_for("oathkeeper", lambda: raw("GET", "/health/ready", port=OK_API)[0] == 200, 60)
+    for what, (m, p, tk) in {"alice reads A, cold Oathkeeper (file JWKS)": ("GET", f"{D}/participants?projectId=A", alice),
+                             "root reads A, cold Oathkeeper (file JWKS)": ("GET", f"{D}/participants?projectId=A", root)}.items():
+        expect(ar, f"Hydra stopped: {what}", 200, m, p, tk, within=10.5)
+    expect(ar, "Hydra stopped, cold Oathkeeper: forged token still 401", 401, "GET", f"{D}/participants?projectId=A", unsigned)
+    # cold delegate-api while Hydra is down: no MP token, so a fast 503
+    dc("restart", "delegate-api")
+    wait_for("delegate-api up", lambda: raw("GET", f"{D}/health", port=DELEGATE)[0] == 200, 90)
+    expect(ar, "Hydra stopped, cold delegate-api: status endpoint (no MP token)", 503, "GET", f"{D}/projects/B/status", None, within=10.5)
     dc("start", "hydra")
     wait_for("hydra", lambda: raw("GET", "/health/ready", port=HYDRA_ADM)[0] == 200)
     time.sleep(3)
     expect(ar, "Hydra back: status", 200, "GET", f"{D}/projects/B/status")
-    s, _, _, _ = raw("GET", f"{D}/participants?projectId=A", alice)
-    info(f"Hydra back: alice (token from before restart) -> {s}")
-    # hung Hydra
-    dc("restart", "delegate-api", "oathkeeper")
-    time.sleep(1)
-    dc("pause", "hydra"); time.sleep(1)
-    wait_for("delegate-api up", lambda: raw("GET", f"{D}/projects/B/status")[0] in (200, 404, 503), 90)
-    for what, (m, p, tk) in {"status endpoint, cold": ("GET", f"{D}/projects/B/status", None), "alice reads A, cold Oathkeeper": ("GET", f"{D}/participants?projectId=A", alice)}.items():
-        s, t, el = expect(ar, f"Hydra hung, cold: {what}", 503, m, p, tk, within=10.5)
+    expect(ar, "Hydra back: alice (token from before the restart)", 200, "GET", f"{D}/participants?projectId=A", alice)
+    # hung Hydra, cold Oathkeeper: waits at most jwks_max_wait, then the file keys
+    dc("pause", "hydra")
+    dc("restart", "oathkeeper")
+    wait_for("oathkeeper", lambda: raw("GET", "/health/ready", port=OK_API)[0] == 200, 60)
+    expect(ar, "Hydra hung, cold Oathkeeper: alice reads A", 200, "GET", f"{D}/participants?projectId=A", alice, within=10.5)
     dc("unpause", "hydra")
     wait_for("hydra", lambda: raw("GET", "/health/ready", port=HYDRA_ADM)[0] == 200)
     time.sleep(3)
     # user-service down
     time.sleep(11)
     dc("stop", "user-service"); time.sleep(1)
-    s, t, el = expect(ar, "user-service stopped: alice reads A", (502, 503), "GET", f"{D}/participants?projectId=A", alice, within=10.5)
+    s, t, el = expect(ar, "user-service stopped: alice reads A", 503, "GET", f"{D}/participants?projectId=A", alice, within=10.5)
     info(f"user-service stopped -> {s} {t[:100]!r} in {el:.1f}s")
     dc("start", "user-service")
     wait_for("user-service", lambda: raw("GET", "/user-service/project/A/participants", alice)[0] == 200, 90)
@@ -526,7 +577,15 @@ def main():
     ns = json.loads(raw("GET", "/namespaces", port=KETO_R)[1])["namespaces"]
     assert any(n["name"] == "Project" for n in ns), ns
     setup_hydra()
+    # The cold-start fallback: a copy of Hydra's public JWKS (written in place: Oathkeeper has the directory mounted)
+    keys = raw("GET", "/.well-known/jwks.json", port=HYDRA)[1]
+    assert json.loads(keys)["keys"], keys
+    with open(os.path.join(os.environ["E2E_TMP"], "hydra-jwks", "jwks.json"), "w") as f:
+        f.write(keys)
     wait_for("delegate-api", lambda: raw("GET", f"{D}/projects/A/status")[0] == 200, 120)
+    probe = cc_token("agent")
+    for svc in ("/project-service/projects", "/config-service/projects/A", "/data-sources-service/sources"):
+        wait_for(svc, lambda: raw("GET", svc, probe)[0] == 403, 120)
     wait_for("user-service", lambda: raw("GET", "/user-service/project/A/participants", "x")[0] in (401, 403), 120)
     try:
         run()

@@ -11,7 +11,12 @@ authenticators:
   jwt:
     enabled: true
     config:
-      jwks_urls: [http://hydra:4444/.well-known/jwks.json]
+      # Cold start (fix round 1, item 7): Oathkeeper has no JWKS cache until it fetched Hydra's once, so with Hydra
+      # down every valid token was 401. The file is a copy of Hydra's public JWKS (exported after Hydra's first
+      # start and on every key rotation); a request waits at most jwks_max_wait for the HTTP fetch, then uses
+      # whichever keys it has (https://www.ory.com/docs/oathkeeper/pipeline/authn#jwt-configuration).
+      jwks_urls: [http://hydra:4444/.well-known/jwks.json, file:///etc/oathkeeper/hydra-jwks/jwks.json]
+      jwks_max_wait: 1s
       trusted_issuers: [http://hydra:4444]
       target_audience: [platform-backend]
       allowed_algorithms: [RS256]

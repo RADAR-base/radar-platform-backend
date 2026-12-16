@@ -527,10 +527,13 @@ class UserResourceAuthTest {
         coEvery { radar.callKratosSubjectsWebhook(any()) } returns false
         // MP refused the login (it exists in p2); its subject must not come back as the new participant.
         coEvery { radar.getParticipant(any(), "p2-sub") } returns radarUser("p2-sub", "k-p2", project = "p2")
+        coEvery { kratos.deleteIdentity("k-new") } returns Unit
         val response = post("project/p1/participants", """{"email":"new@example.org","projectUserId":"p2-sub"}""", jwks.user("alice"))
         val body = response.readEntity(String::class.java)
-        assertEquals(200, response.status, body)
+        // No MP subject for the new identity: it is removed and the call fails (fix round 1, T12 carry).
+        assertEquals(503, response.status, body)
         assertFalse("k-p2" in body, body)
+        coVerify(exactly = 1) { kratos.deleteIdentity("k-new") }
     }
 
     @Test

@@ -2,6 +2,7 @@ package org.radarbase.datasources.service
 
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.radarbase.datasources.client.RadarSourcesClient
@@ -26,34 +27,19 @@ class DataSourcesServiceImpl
             projectId: String,
             participantId: String,
         ): String {
-            // Fetch sources independently - if one fails, the other can still succeed
+            // REST sources are an optional integration: without them the answer is MP's sources only. MP is the
+            // source of truth: its failure is a 503 (RadarSourcesClient), never an empty list.
             val restSources =
                 try {
                     restSourcesClient.getUsers(projectId, participantId)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    logger.warn(
-                        "Failed to fetch REST sources for project {}, participant {}, " +
-                            "continuing with RADAR sources only: {}",
-                        projectId,
-                        participantId,
-                        e,
-                    )
+                    logger.warn("rest_sources_failed error={}", e.javaClass.simpleName)
                     emptyList()
                 }
 
-            val radarSources =
-                try {
-                    radarSourcesClient.getParticipantSources(projectId, participantId)
-                } catch (e: Exception) {
-                    logger.warn(
-                        "Failed to fetch RADAR sources for project {}, participant {}, " +
-                            "continuing with REST sources only: {}",
-                        projectId,
-                        participantId,
-                        e,
-                    )
-                    emptyList()
-                }
+            val radarSources = radarSourcesClient.getParticipantSources(participantId)
 
             val combinedRest =
                 restSources.map { rest ->

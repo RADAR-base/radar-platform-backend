@@ -5,6 +5,7 @@ import jakarta.inject.Singleton
 import jakarta.ws.rs.BadRequestException
 import jakarta.ws.rs.ClientErrorException
 import jakarta.ws.rs.NotFoundException
+import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -162,13 +163,26 @@ class UserServiceImpl
                             ),
                     ),
                 )
-            if (!webhookOk) logger.warn("participant_webhook_failed identity={}", createdIdentity.id)
-
-            // Best-effort: MP may not have it yet, or may have refused the login because another subject holds it.
+            // MP may not have it yet, or may have refused the login because another subject holds it.
             // That subject is not this participant: show it only if it is in this project and not linked elsewhere.
             val radarParticipant =
-                radarClient.getParticipant(project, request.projectUserId)
-                    ?.takeIf { it.project?.projectName == project && (it.identity == null || it.identity == createdIdentity.id) }
+                try {
+                    radarClient.getParticipant(project, request.projectUserId)
+                        ?.takeIf { it.project?.projectName == project && (it.identity == null || it.identity == createdIdentity.id) }
+                } catch (e: ServiceUnavailableException) {
+                    if (webhookOk) throw e
+                    null
+                }
+            if (!webhookOk && radarParticipant?.identity != createdIdentity.id) {
+                // An identity without its MP subject cannot be used, and would make a retry 409 on the email.
+                logger.warn("participant_webhook_failed identity={}", createdIdentity.id)
+                try {
+                    kratosClient.deleteIdentity(createdIdentity.id)
+                } catch (e: ServiceUnavailableException) {
+                    logger.error("participant_orphan_identity identity={}", createdIdentity.id)
+                }
+                throw ServiceUnavailableException()
+            }
             return createCombinedUser(radarParticipant, createdIdentity, project)
         }
 

@@ -57,6 +57,7 @@ class KetoCheckerTest {
         checker = KetoChecker("http://${keto.host}:${keto.getMappedPort(4466)}")
         writeTuple(PROJECT_NAME, "admins", "alice")
         writeTuple("radar", "sys_admins", "root", namespace = Namespaces.PLATFORM)
+        writeTuple("s1", "project", subjectSet = Namespaces.PROJECT to PROJECT_NAME, namespace = Namespaces.SUBJECT)
     }
 
     @AfterAll
@@ -200,6 +201,21 @@ class KetoCheckerTest {
     }
 
     @Test
+    fun relation_to_an_object_is_checked_exactly() {
+        runBlocking {
+            assertTrue(checker.isRelated(Namespaces.SUBJECT, "s1", "project", Namespaces.PROJECT, PROJECT_NAME))
+            assertFalse(checker.isRelated(Namespaces.SUBJECT, "s1", "project", Namespaces.PROJECT, "other"))
+            assertFalse(checker.isRelated(Namespaces.SUBJECT, "s2", "project", Namespaces.PROJECT, PROJECT_NAME))
+            assertFalse(checker.isRelated(Namespaces.SUBJECT, "s1", "former_projects", Namespaces.PROJECT, PROJECT_NAME))
+            KetoChecker("http://127.0.0.1:1").use { dead ->
+                assertThrows<ServiceUnavailableException> {
+                    runBlocking { dead.isRelated(Namespaces.SUBJECT, "s1", "project", Namespaces.PROJECT, PROJECT_NAME) }
+                }
+            }
+        }
+    }
+
+    @Test
     fun error_log_redacts_email_shaped_subject() {
         val logger = LoggerFactory.getLogger(KetoChecker::class.java) as Logger
         val appender = ListAppender<ILoggingEvent>().apply { start() }
@@ -252,10 +268,14 @@ class KetoCheckerTest {
     private fun writeTuple(
         obj: String,
         relation: String,
-        subjectId: String,
+        subjectId: String? = null,
         namespace: String = Namespaces.PROJECT,
+        subjectSet: Pair<String, String>? = null,
     ) {
-        val body = """{"namespace":"$namespace","object":"$obj","relation":"$relation","subject_id":"$subjectId"}"""
+        val subject =
+            subjectId?.let { "\"subject_id\":\"$it\"" }
+                ?: """"subject_set":{"namespace":"${subjectSet!!.first}","object":"${subjectSet.second}","relation":""}"""
+        val body = """{"namespace":"$namespace","object":"$obj","relation":"$relation",$subject}"""
         val request =
             HttpRequest.newBuilder(URI("http://${keto.host}:${keto.getMappedPort(4467)}/admin/relation-tuples"))
                 .header("Content-Type", "application/json")
@@ -301,6 +321,10 @@ class KetoCheckerTest {
                 PROJECT_READ: (ctx: Context): boolean => this.related.admins.includes(ctx.subject),
                 PROJECT_UPDATE: (ctx: Context): boolean => this.related.admins.includes(ctx.subject),
               }
+            }
+
+            class Subject implements Namespace {
+              related: { project: Project[]; former_projects: Project[] }
             }
             """.trimIndent()
     }

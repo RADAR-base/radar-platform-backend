@@ -238,6 +238,34 @@ class RadarClientTest {
         }
 
     /**
+     * Fix round 1, item 9: ids are encoded strictly, `%` included. Ktor's `encodeURLPathPart` keeps `%XX` as if
+     * already encoded, so a login or project `50%25` reached MP as `50%`, a different name (MP 404, then a 500).
+     */
+    @Test
+    fun `ids reach MP as exactly one segment, percent signs included`() {
+        val paths = mutableListOf<String>()
+        mockClient =
+            HttpClient(
+                MockEngine { request ->
+                    paths += request.url.encodedPath
+                    respond("", HttpStatusCode.NotFound)
+                },
+            ) {
+                install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            }
+        every { ktorClientFactory.createClient(any(), any(), any()) } returns mockClient
+        val client = RadarClient(config, ktorClientFactory, tokenProvider)
+        runBlocking {
+            client.getParticipant("p", "50%25")
+            client.getParticipant("p", "a/b?c#d")
+            runCatching { client.getParticipants("my study's 50%") }
+        }
+        assertEquals("/api/api/subjects/50%2525", paths[0])
+        assertEquals("/api/api/subjects/a%2Fb%3Fc%23d", paths[1])
+        assertTrue(paths[2].contains("my%20study%27s%2050%25"), paths[2])
+    }
+
+    /**
      * Upstream MP's `GET /api/users` answers with `UserDTO`s (ManagementPortal
      * `src/main/java/org/radarbase/management/service/dto/UserDTO.kt` and `RoleDTO.kt`, as Jackson writes them:
      * `isActivated` as `activated`, dates as ISO strings, RoleDTO without nulls). They have no subject fields.

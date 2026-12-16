@@ -10,6 +10,7 @@ import org.radarbase.delegate.inject.DelegateJwtEnhancerFactory
 import org.radarbase.gatewayauth.TestJwks
 import org.radarbase.jersey.config.ConfigLoader
 import java.net.InetSocketAddress
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 const val DELEGATE_AUDIENCE = "delegate-api"
@@ -61,6 +62,9 @@ class MpStub(
 ) : AutoCloseable {
     /** HTTP status of `GET /api/projects`; anything but 200 is an MP failure. */
     @Volatile var projectsStatus = 200
+
+    /** How long `GET /api/projects` waits before answering: MP hanging. */
+    @Volatile var hangMillis = 0L
     val projectCalls = AtomicInteger()
     val tokenCalls = AtomicInteger()
 
@@ -74,18 +78,24 @@ class MpStub(
             }
             createContext("/api/projects") { exchange ->
                 projectCalls.incrementAndGet()
+                if (hangMillis > 0) runCatching { Thread.sleep(hangMillis) }
                 val authorized = exchange.requestHeaders.getFirst("Authorization") == "Bearer mp-token"
                 val status = if (authorized) projectsStatus else 401
                 val body = (if (status == 200) projectsJson else "{}").toByteArray()
                 exchange.sendResponseHeaders(status, body.size.toLong())
                 exchange.responseBody.use { it.write(body) }
             }
+            // Concurrent callers, so one hanging request does not block the token endpoint.
+            executor = Executors.newCachedThreadPool()
             start()
         }
 
     val url = "http://127.0.0.1:${server.address.port}"
 
-    override fun close() = server.stop(0)
+    override fun close() {
+        server.stop(0)
+        (server.executor as? java.util.concurrent.ExecutorService)?.shutdownNow()
+    }
 
     companion object {
         /** MP's ProjectDTO as `GET /api/projects` returns it, with fields delegate-api ignores. */

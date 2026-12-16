@@ -3,7 +3,12 @@ package org.radarbase.delegate.service
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.radarbase.delegate.model.Participant
@@ -41,6 +46,24 @@ class DelegateApiServiceCacheTest {
         }
         coVerify(exactly = 2) { participants.getParticipants("p1", any()) }
         coVerify(exactly = 1) { participants.getParticipants("p2", any()) }
+    }
+
+    @Test
+    fun a_slow_fetch_for_one_project_does_not_block_another() {
+        // R73: one lock per key; a slow user-service read for p1 used to hold every project's reads.
+        val release = CompletableDeferred<Unit>()
+        coEvery { participants.getParticipants("p1", any()) } coAnswers {
+            release.await()
+            emptyList()
+        }
+        coEvery { participants.getParticipants("p2", any()) } returns listOf(participant("b", "p2"))
+        runBlocking {
+            val slow = async(Dispatchers.Default) { service.getParticipants("p1", "t") }
+            delay(200)
+            assertEquals(listOf("b"), withTimeout(2_000) { service.getParticipants("p2", "t") }.map { it.id })
+            release.complete(Unit)
+            slow.await()
+        }
     }
 
     private fun participant(

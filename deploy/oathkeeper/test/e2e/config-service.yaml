@@ -1,0 +1,4 @@
+server: {baseUri: "http://0.0.0.0:8083", isJmxEnabled: false}
+logging: {level: INFO, file: /tmp/config-service.log}
+providers: {github: {enabled: false}, appConfig: {enabled: false}, db: {enabled: false}, order: []}
+gateway: {jwksUrl: "http://oathkeeper-api:4456/.well-known/jwks.json", issuer: "http://oathkeeper-api:4456/", audience: config-service, clients: [delegate-api]}

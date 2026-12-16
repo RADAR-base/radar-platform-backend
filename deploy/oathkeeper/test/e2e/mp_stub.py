@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 STATE = {"hang": False, "ver": 1, "seen": [], "projects": [
     {"id": 1, "projectName": "A", "projectStatus": "ONGOING", "attributes": {"tags": "sleep, covid"}},
     {"id": 2, "projectName": "B", "projectStatus": "ONGOING", "attributes": {}},
-    {"id": 3, "projectName": "my study's é中 100% a?b", "projectStatus": None, "attributes": {}},
+    {"id": 3, "projectName": "my study's @x-1_2.v", "projectStatus": None, "attributes": {}},
     {"id": 4, "projectName": "PLAN", "projectStatus": "PLANNING", "attributes": {}},
     {"id": 5, "projectName": "ENDED", "projectStatus": "ENDED", "attributes": {}},
 ]}
@@ -51,6 +51,8 @@ class H(BaseHTTPRequestHandler):
             elif raw == "/__ctl/seen":
                 return self.send(200, STATE["seen"])
             return self.send(200, {})
+        if path.startswith("/rest-sources/"):  # data-sources-service's REST sources
+            return self.send(200, {"users": []})
         if port == 8080:
             if STATE["hang"]:
                 time.sleep(60)
@@ -65,6 +67,17 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, STATE["projects"])
             if path == "/managementportal/api/organizations":
                 return self.send(200, [])
+            if path.startswith("/managementportal/api/subjects/") and path.endswith("/sources"):  # data-sources-service
+                return self.send(200, [])
+            pp = path.split("/")  # project-service: /managementportal/api/projects/<id|name>[/participants|/groups]
+            if len(pp) >= 5 and pp[2:4] == ["api", "projects"]:
+                proj = next((p for p in STATE["projects"] if p["projectName"] == pp[4] or str(p["id"]) == pp[4]), None)
+                if proj is None:
+                    return self.send(404, {})
+                if len(pp) == 5:
+                    return self.send(200, proj)
+                if pp[5:] in (["participants"], ["groups"]):
+                    return self.send(200, [])
             parts = path.split("/")  # '', managementportal, api, projects, <p>, subjects|users
             if len(parts) == 6 and parts[2:4] == ["api", "projects"] and parts[5] in ("subjects", "users"):
                 proj = next((p for p in STATE["projects"] if p["projectName"] == parts[4] or str(p["id"]) == parts[4]), None)

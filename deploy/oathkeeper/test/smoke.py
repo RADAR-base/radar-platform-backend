@@ -2,16 +2,16 @@
 """Smoke test of deploy/oathkeeper/platform-backend.yaml. Run through smoke.sh.
 
 Real: Oathkeeper v26.2.0 (the rules file, upstreams rewritten to this host), Hydra v2.2.0, Keto v26.2.0 with the RADAR
-OPL, and the delegate-api jar. Stubs (this process): MP (47137), user-service (47138, behind Oathkeeper's
-user-service rules, records what it receives) and project/config/data-sources services (47139).
+OPL, and the delegate-api jar. Stubs (this process): MP (47237), user-service (47238, behind Oathkeeper's
+user-service rules, records what it receives) and project/config/data-sources services (47239, behind their rules).
 Prints `ok`/`FAIL` per case; exit status 1 if any case failed."""
 import base64, http.cookiejar, json, os, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 H = "http://127.0.0.1"
-GW, OK_API, HYDRA, HYDRA_ADM, KETO_R, KETO_W = f"{H}:47131", f"{H}:47132", f"{H}:47133", f"{H}:47134", f"{H}:47135", f"{H}:47136"
-DELEGATE = f"{H}:47130"
-MP_PORT, US_PORT, SVC_PORT = 47137, 47138, 47139
+GW, OK_API, HYDRA, HYDRA_ADM, KETO_R, KETO_W = f"{H}:47231", f"{H}:47232", f"{H}:47233", f"{H}:47234", f"{H}:47235", f"{H}:47236"
+DELEGATE = f"{H}:47230"
+MP_PORT, US_PORT, SVC_PORT = 47237, 47238, 47239
 TMP, JAR = os.environ["SMOKE_TMP"], os.environ["DELEGATE_JAR"]
 D = "/api/v2/delegate"
 SPACE_NAME = "my study's 2"
@@ -20,6 +20,7 @@ SPACE_PATH = urllib.parse.quote(SPACE_NAME, safe="'")  # my%20study's%202, as SE
 failures, statuses = [], []
 seen_us = []  # what the user-service stub received: (method, path, id_token claims, authorization, body)
 seen_mp = []  # Authorization headers MP got
+seen_svc = []  # project/config/data-sources stub: (method, path, id_token claims)
 
 
 def b64url(data):
@@ -125,8 +126,11 @@ class Stub(BaseHTTPRequestHandler):
                                         "studyGroup": "", "enrollmentDate": "", "dateOfBirth": None, "personName": None}])
             return self.send(201 if self.command == "POST" else 200, [] if self.command == "GET" else {})
         # project-service, config-service, data-sources-service
+        seen_svc.append((self.command, path, claims(auth)))
         if path == "/project-service/projects":
             return self.send(200, [listed_project(1), listed_project(2)])
+        if path.startswith("/project-service/projects/") and path.count("/") == 3:
+            return self.send(200, listed_project(int(path.rsplit("/", 1)[1])))
         return self.send(200, [] if path.endswith(("/groups", "/participants")) else {"path": path})
 
     do_GET = do_POST = do_PUT = do_DELETE = handle_any
@@ -137,7 +141,7 @@ def hydra_clients():
     def cc(cid, aud, scope, method):
         return {"client_id": cid, "client_secret": "smoke-secret", "grant_types": ["client_credentials"], "audience": [aud],
                 "scope": scope, "token_endpoint_auth_method": method}
-    clients = [cc("delegate-api", "res_ManagementPortal", "PROJECT.READ", "client_secret_basic"),
+    clients = [dict(cc("delegate-api", "res_ManagementPortal", "PROJECT.READ", "client_secret_basic"), audience=["res_ManagementPortal", "platform-backend"]),
                cc("agent", "platform-backend", "read", "client_secret_post"),
                {"client_id": "web", "client_secret": "smoke-secret", "grant_types": ["authorization_code"], "response_types": ["code"],
                 "redirect_uris": ["http://localhost:9/cb"], "audience": ["platform-backend"], "scope": "openid",
@@ -215,9 +219,11 @@ def run():
     expect("unknown path", 404, "GET", "/", None)
     expect("unknown /api/v2 path", 404, "GET", "/api/v2/other/thing", alice)
     expect("unknown delegate path", 404, "GET", f"{D}/admin", alice)
-    expect("other platform-backend service", 404, "GET", "/project-service/projects", alice)
-    expect("other platform-backend service", 404, "GET", "/config-service/projects/p1", alice)
-    expect("other platform-backend service", 404, "GET", "/data-sources-service/sources", alice)
+    for p in ("/project-service/health", "/config-service/health", "/data-sources-service/health", "/project-service/other",
+              "/config-service/projects/p1/other", "/data-sources-service/projects/p1/sources"):
+        expect("internal service path not routed", 404, "GET", p, alice)
+    expect("internal service, wrong method", 404, "DELETE", "/project-service/projects/1", alice)
+    expect("internal service, no token", 401, "GET", "/project-service/projects")
     expect("delegate health not routed", 404, "GET", f"{D}/health")
     expect("delegate health not routed", 404, "GET", f"{D}/health/status")
     expect("user-service health not routed (no overlapping rule: never 500)", 404, "GET", "/user-service/health")
@@ -256,8 +262,10 @@ def run():
     check("space/apostrophe name answered as stored, null status accepts", json.loads(t) == {"projectName": SPACE_NAME, "acceptingEnrolment": True, "tags": []}, t)
     t = expect("closed project is 200, not 404", 200, "GET", f"{D}/projects/ended/status")
     check("closed project: acceptingEnrolment false", json.loads(t) == {"projectName": "ended", "acceptingEnrolment": False, "tags": []}, t)
-    expect("unknown project", 404, "GET", f"{D}/projects/nope/status")
-    expect("numeric id is not a name", 404, "GET", f"{D}/projects/1/status")
+    for name in ("nope", "1"):  # R71: unknown is the same answer as not accepting
+        t = expect(f"unknown project {name!r}", 200, "GET", f"{D}/projects/{name}/status")
+        check(f"unknown project {name!r}: not accepting, no tags", json.loads(t) == {"projectName": name, "acceptingEnrolment": False, "tags": []}, t)
+    expect("a name MP cannot hold", 400, "GET", f"{D}/projects/50%2525/status")
     expect("a junk token does not matter", 200, "GET", f"{D}/projects/p1/status", "junk")
     expect("encoded slash in name (decoded before matching: two segments)", 404, "GET", f"{D}/projects/p1%2Fx/status")
 
@@ -303,7 +311,10 @@ def run():
     expect("other project, participant sources", 403, "GET", f"{D}/sources/projects/p2/participants/x", alice)
     check("nothing reached user-service for p2", len(seen_us) == n, seen_us[n:])
     expect("own project, numeric path id", 200, "GET", f"{D}/projects/1/participants", alice)
-    expect("unknown numeric id", 404, "GET", f"{D}/projects/99/participants", alice)
+    t1 = expect("unknown numeric id is 403 (R70)", 403, "GET", f"{D}/projects/99/participants", alice)
+    t2 = expect("inaccessible numeric id", 403, "GET", f"{D}/projects/2/participants", alice)
+    check("unknown and inaccessible numeric ids: same 403 body", t1 == t2, f"{t1!r} vs {t2!r}")
+    expect("SYS_ADMIN, unknown numeric id", 404, "GET", f"{D}/projects/99/participants", T["root"])
     t = expect("project list shows only readable projects", 200, "GET", f"{D}/projects", alice)
     check("project list = [1]", [p["projectId"] for p in json.loads(t)] == ["1"], t)
     expect("SYS_ADMIN, any project (Platform first)", 200, "GET", f"{D}/participants?projectId=p2", T["root"])
@@ -357,6 +368,18 @@ def run():
           len(got) == 4 and all((g[2] or {}).get("aud") in ("user-service", ["user-service"]) and (g[2] or {}).get("iss") == "http://oathkeeper-api:4456/"
                                 and alice not in g[3] for g in got), got)
 
+    print("# project/config/data-sources services are called through Oathkeeper as delegate-api (R75)", flush=True)
+    n = len(seen_svc)
+    expect("project", 200, "GET", f"{D}/projects/1", alice)
+    expect("study config", 200, "GET", f"{D}/config/projects/p1", alice)
+    expect("source catalog", 200, "GET", f"{D}/sources", alice)
+    got = seen_svc[n:]
+    want = [("GET", "/project-service/projects/1", "project-service"), ("GET", "/config-service/projects/p1", "config-service"),
+            ("GET", "/data-sources-service/sources", "data-sources-service")]
+    check("each got an id_token for itself, as the delegate-api client (no user_name)",
+          [(g[0], g[1], (g[2] or {}).get("aud") if isinstance((g[2] or {}).get("aud"), str) else ((g[2] or {}).get("aud") or [None])[0]) for g in got] == want
+          and all((g[2] or {}).get("client_id") == "delegate-api" and (g[2] or {}).get("sub") == "delegate-api" and "user_name" not in (g[2] or {}) for g in got), got)
+
     print("# MP is read with delegate-api's own token", flush=True)
     check("MP got a Hydra JWT, never a caller's token", seen_mp and all(a.startswith("Bearer ey") and alice not in a for a in seen_mp), seen_mp[:3])
     check("no request through Oathkeeper got 500 (no overlapping rules)", not [s for s in statuses if s[0] == 500], [s for s in statuses if s[0] == 500])
@@ -378,15 +401,15 @@ def main():
     tuple_("Platform", "radar", "sys_admins", "root")
     tuple_("Project", "p1", "admins", "client:agent")
     with open(f"{TMP}/delegate.yaml", "w") as f:
-        f.write(f"""baseUri: "http://127.0.0.1:47130/"
+        f.write(f"""baseUri: "http://127.0.0.1:47230/"
 gateway: {{jwksUrl: "{OK_API}/.well-known/jwks.json", issuer: "http://oathkeeper-api:4456/", audience: delegate-api}}
 keto: {{readUrl: "{KETO_R}"}}
 managementPortal: {{url: "{H}:{MP_PORT}", clientId: delegate-api, clientSecret: smoke-secret, tokenEndpoint: "{HYDRA}/oauth2/token"}}
 userService: {{baseUrl: "{GW}/user-service"}}
 participantService: {{baseUrl: "{GW}/user-service"}}
-projectService: {{baseUrl: "{H}:{SVC_PORT}/project-service"}}
-configService: {{baseUrl: "{H}:{SVC_PORT}/config-service"}}
-dataSourcesService: {{baseUrl: "{H}:{SVC_PORT}/data-sources-service"}}
+projectService: {{baseUrl: "{GW}/project-service"}}
+configService: {{baseUrl: "{GW}/config-service"}}
+dataSourcesService: {{baseUrl: "{GW}/data-sources-service"}}
 """)
     log = open(f"{TMP}/delegate-api.log", "w")
     proc = subprocess.Popen(["java", "-jar", JAR, f"{TMP}/delegate.yaml"], stdout=log, stderr=subprocess.STDOUT)

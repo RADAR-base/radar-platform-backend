@@ -2,6 +2,8 @@ package org.radarbase.config.inject
 
 import jakarta.inject.Singleton
 import org.glassfish.jersey.internal.inject.AbstractBinder
+import org.glassfish.jersey.process.internal.RequestScoped
+import org.glassfish.jersey.server.ResourceConfig
 import org.radarbase.config.config.ConfigServiceConfig
 import org.radarbase.config.provider.AppConfigStudyConfigProvider
 import org.radarbase.config.provider.DbStudyConfigProvider
@@ -11,6 +13,8 @@ import org.radarbase.config.service.StudyConfigService
 import org.radarbase.config.service.StudyConfigServiceImpl
 import org.radarbase.jersey.enhancer.JerseyResourceEnhancer
 import org.radarbase.jersey.filter.Filters
+import org.radarbase.jersey.service.AsyncCoroutineService
+import org.radarbase.jersey.service.ScopedAsyncCoroutineService
 
 class ConfigResourceEnhancer(
     private val config: ConfigServiceConfig,
@@ -25,6 +29,9 @@ class ConfigResourceEnhancer(
             Filters.logResponse,
             ConfigResource::class.java,
         )
+
+    /** R75: Oathkeeper's id_token for delegate-api's client on every route but health. */
+    override fun ResourceConfig.enhance() = config.gateway.register(this, setOf("GET /health"))
 
     override fun AbstractBinder.enhance() {
         bind(config)
@@ -48,6 +55,11 @@ class ConfigResourceEnhancer(
         bind(StudyConfigServiceImpl::class.java)
             .to(StudyConfigService::class.java)
             .`in`(Singleton::class.java)
+
+        // radar-jersey's health resource needs it; /health was 500 without it.
+        bind(ScopedAsyncCoroutineService::class.java)
+            .to(AsyncCoroutineService::class.java)
+            .`in`(RequestScoped::class.java)
 
         bind(ConfigResource::class.java)
             .to(ConfigResource::class.java)

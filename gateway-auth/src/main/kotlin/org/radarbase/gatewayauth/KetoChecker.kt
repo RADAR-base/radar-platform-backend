@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -55,19 +56,53 @@ class KetoChecker(
         check(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, permit, identity) ||
             (namespace != Namespaces.PLATFORM && check(namespace, obj, permit, identity))
 
+    /**
+     * Whether the tuple `namespace:obj#relation@subjectNamespace:subjectObject` holds, e.g. that participant
+     * `Subject:s1` is in `Project:p1` (`project` relation). A fact about the objects, not a permit of the caller.
+     * @throws ServiceUnavailableException when Keto fails.
+     */
+    suspend fun isRelated(
+        namespace: String,
+        obj: String,
+        relation: String,
+        subjectNamespace: String,
+        subjectObject: String,
+    ): Boolean =
+        ask(namespace, relation, "$subjectNamespace:<object>") {
+            put("namespace", namespace)
+            put("object", obj)
+            put("relation", relation)
+            put(
+                "subject_set",
+                buildJsonObject {
+                    put("namespace", subjectNamespace)
+                    put("object", subjectObject)
+                    put("relation", "")
+                },
+            )
+        }
+
     private suspend fun check(
         namespace: String,
         obj: String,
         permit: String,
         identity: GatewayIdentity,
+    ): Boolean =
+        // MP logins may be email addresses; logs carry no emails.
+        ask(namespace, permit, identity.ketoSubjectId.takeUnless { '@' in it } ?: "<redacted>") {
+            put("namespace", namespace)
+            put("object", obj)
+            put("relation", permit)
+            put("subject_id", identity.ketoSubjectId)
+        }
+
+    private suspend fun ask(
+        namespace: String,
+        relation: String,
+        logSubject: String,
+        query: JsonObjectBuilder.() -> Unit,
     ): Boolean {
-        val body =
-            buildJsonObject {
-                put("namespace", namespace)
-                put("object", obj)
-                put("relation", permit)
-                put("subject_id", identity.ketoSubjectId)
-            }
+        val body = buildJsonObject(query)
         return try {
             check(!closed) { "closed" }
             val request =
@@ -95,9 +130,8 @@ class KetoChecker(
             logger.warn(
                 "keto_check_error namespace={} permit={} subject={} error={}",
                 namespace,
-                permit,
-                // MP logins may be email addresses; logs carry no emails.
-                identity.ketoSubjectId.takeUnless { '@' in it } ?: "<redacted>",
+                relation,
+                logSubject,
                 e.message ?: e.javaClass.simpleName,
             )
             throw ServiceUnavailableException("Authorization service unavailable")

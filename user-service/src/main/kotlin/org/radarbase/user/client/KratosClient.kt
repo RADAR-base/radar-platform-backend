@@ -1,6 +1,7 @@
 package org.radarbase.user.client
 
 import io.ktor.client.call.body
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
@@ -13,7 +14,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
-import io.ktor.http.encodeURLPathPart
+import io.ktor.http.encodeURLParameter
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import jakarta.ws.rs.BadRequestException
@@ -101,7 +102,12 @@ class KratosClient
                 val token = tokenProvider.getToken()
                 val response =
                     client.get {
-                        url("${config.kratos.baseUrl}${kratosConfig.endpoints.identity.replace("{id}", identityId.encodeURLPathPart())}")
+                        url(
+                            "${config.kratos.baseUrl}${kratosConfig.endpoints.identity.replace(
+                                "{id}",
+                                identityId.encodeURLParameter(spaceToPlus = false),
+                            )}",
+                        )
                         header(HttpHeaders.Authorization, "Bearer $token")
                     }
                 if (response.status == HttpStatusCode.NotFound) null else response.requireSuccess().body()
@@ -144,6 +150,22 @@ class KratosClient
                 }
             }
 
+        /** Deletes an identity; one Kratos does not have (any more) is not an error. */
+        suspend fun deleteIdentity(identityId: String): Unit =
+            upstream(logger, "Kratos", "delete_identity") {
+                val response =
+                    client.delete {
+                        url(
+                            "${config.kratos.baseUrl}${kratosConfig.endpoints.identity.replace(
+                                "{id}",
+                                identityId.encodeURLParameter(spaceToPlus = false),
+                            )}",
+                        )
+                        header(HttpHeaders.Authorization, "Bearer ${tokenProvider.getToken()}")
+                    }
+                if (response.status != HttpStatusCode.NotFound) response.requireSuccess()
+            }
+
         /**
          * Changes only `traits.email` and `state`, as a JSON Patch: everything else on the identity (metadata, other
          * traits, credentials) is left exactly as Kratos has it (R36). Nothing is sent when both are null.
@@ -162,7 +184,12 @@ class KratosClient
                 val token = tokenProvider.getToken()
                 val response =
                     client.patch {
-                        url("${config.kratos.baseUrl}${kratosConfig.endpoints.identity.replace("{id}", identityId.encodeURLPathPart())}")
+                        url(
+                            "${config.kratos.baseUrl}${kratosConfig.endpoints.identity.replace(
+                                "{id}",
+                                identityId.encodeURLParameter(spaceToPlus = false),
+                            )}",
+                        )
                         header(HttpHeaders.Authorization, "Bearer $token")
                         contentType(ContentType.Application.Json)
                         setBody(ops.toString())

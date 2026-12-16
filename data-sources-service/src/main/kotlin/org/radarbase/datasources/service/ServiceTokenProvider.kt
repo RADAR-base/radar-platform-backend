@@ -39,7 +39,8 @@ class ServiceTokenProvider
                     json()
                 }
                 install(HttpTimeout) {
-                    connectTimeoutMillis = 30_000
+                    connectTimeoutMillis = 5_000
+                    requestTimeoutMillis = 5_000
                 }
             }
 
@@ -80,6 +81,7 @@ class ServiceTokenProvider
                         )
                     }
 
+                check(response.status.value in 200..299) { "token endpoint status ${response.status.value}" }
                 val tokenResponse = Json.decodeFromString<TokenResponse>(response.bodyAsText())
                 val expiresAt = Instant.now().plusSeconds(tokenResponse.expires_in)
 

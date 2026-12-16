@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.radarbase.delegate.service.ConfigService
+import org.radarbase.delegate.service.DataSourcesService
 import org.radarbase.delegate.service.ParticipantService
 import org.radarbase.delegate.service.ProjectService
 import org.radarbase.delegate.service.UserService
@@ -59,6 +60,7 @@ class DelegateResourceAuthTest {
     private lateinit var participants: ParticipantService
     private lateinit var projects: ProjectService
     private lateinit var configs: ConfigService
+    private lateinit var sources: DataSourcesService
     private lateinit var app: JerseyTest
 
     @BeforeAll
@@ -67,6 +69,10 @@ class DelegateResourceAuthTest {
         tuple("Project", "p1", "admins", "alice")
         tuple("Project", "p2", "admins", "bob")
         tuple("Platform", "radar", "sys_admins", "root")
+        // Participants: s1 is in p1, s2 in p2, s-old left p1 (read access stays, R72).
+        tuple("Subject", "s1", "project", subjectSet = "Project" to "p1")
+        tuple("Subject", "s2", "project", subjectSet = "Project" to "p2")
+        tuple("Subject", "s-old", "former_projects", subjectSet = "Project" to "p1")
     }
 
     @AfterAll
@@ -82,12 +88,15 @@ class DelegateResourceAuthTest {
         participants = mockk(relaxed = true)
         projects = mockk(relaxed = true)
         configs = mockk(relaxed = true)
+        sources = mockk(relaxed = true)
+        coEvery { sources.getParticipantSources(any(), any()) } returns "[]"
+        coEvery { projects.getProjectParticipant(any(), any()) } returns null
         coEvery { participants.getParticipants(any(), any()) } returns emptyList()
         coEvery { users.getUsers(any(), any()) } returns emptyList()
         coEvery { users.createUser(any(), any(), any()) } returns (201 to "{}")
-        coEvery { projects.getProjectParticipants(any(), any()) } returns emptyList()
-        coEvery { projects.listGroups(any(), any()) } returns emptyList()
-        coEvery { configs.getStudyConfig(any(), any()) } returns "{}"
+        coEvery { projects.getProjectParticipants(any()) } returns emptyList()
+        coEvery { projects.listGroups(any()) } returns emptyList()
+        coEvery { configs.getStudyConfig(any()) } returns "{}"
         app =
             object : JerseyTest() {
                 override fun configure(): ResourceConfig {
@@ -97,6 +106,7 @@ class DelegateResourceAuthTest {
                         bind(participants).to(ParticipantService::class.java).ranked(10)
                         bind(projects).to(ProjectService::class.java).ranked(10)
                         bind(configs).to(ConfigService::class.java).ranked(10)
+                        bind(sources).to(DataSourcesService::class.java).ranked(10)
                     }
                 }
 
@@ -138,15 +148,64 @@ class DelegateResourceAuthTest {
         assertEquals(403, get("projects/2/participants/x", alice).status)
         assertEquals(403, get("participants?projectId=2", alice).status)
         assertEquals(200, get("participants?projectId=1", alice).status)
-        coVerify(exactly = 0) { projects.getProjectParticipants("2", any()) }
+        coVerify(exactly = 0) { projects.getProjectParticipants("2") }
         coVerify(exactly = 0) { participants.getParticipants("p2", any()) }
         // Downstream gets the project name the check was made on.
         coVerify { participants.getParticipants("p1", any()) }
     }
 
     @Test
-    fun unknown_numeric_project_is_404() {
-        assertEquals(404, get("projects/99/participants", jwks.user("alice")).status)
+    fun unknown_numeric_project_is_the_same_403_as_inaccessible() {
+        // R58/R70: MP project ids cannot be enumerated; only SYS_ADMINs learn that an id does not exist.
+        val alice = jwks.user("alice")
+        val foreign = get("projects/2/participants", alice)
+        val unknown = get("projects/99/participants", alice)
+        assertEquals(403, foreign.status)
+        assertEquals(403, unknown.status)
+        assertEquals(foreign.readEntity(String::class.java), unknown.readEntity(String::class.java))
+        assertEquals(403, get("participants?projectId=99", alice).status)
+        assertEquals(404, get("projects/99/participants", jwks.user("root")).status)
+        assertEquals(404, get("participants?projectId=99", jwks.user("root")).status)
+    }
+
+    @Test
+    fun sys_admin_unknown_project_name_is_404_others_403() {
+        val root = jwks.user("root")
+        assertEquals(404, get("participants?projectId=nope", root).status)
+        assertEquals(404, get("projects/nope/groups", root).status)
+        assertEquals(404, get("config/projects/nope", root).status)
+        assertEquals(403, get("participants?projectId=nope", jwks.user("alice")).status)
+        coVerify(exactly = 0) { participants.getParticipants("nope", any()) }
+    }
+
+    @Test
+    fun names_mp_cannot_hold_are_400() {
+        // MP project names and logins match ^[_'.@A-Za-z0-9- ]*$; anything else cannot exist (and broke URLs).
+        val root = jwks.user("root")
+        for (query in listOf("50%25", "50%2525", "a%2Fb", "x%01y", "%C3%A9", "a%3Fb", "a%23b")) {
+            val response =
+                app.target("api/v2/delegate/participants").queryParam("projectId", "{v}").resolveTemplateFromEncoded("v", query)
+                    .request().header("Authorization", root).get()
+            assertEquals(400, response.status, query)
+        }
+        assertEquals(400, get("sources/projects/p1/participants/victim%3Fprojection%3Dfull%23", root).status)
+        coVerify(exactly = 0) { participants.getParticipants(any(), any()) }
+        coVerify(exactly = 0) { sources.getParticipantSources(any(), any()) }
+    }
+
+    @Test
+    fun participant_routes_need_the_participant_in_the_path_project() {
+        val alice = jwks.user("alice")
+        assertEquals(200, get("sources/projects/p1/participants/s1", alice).status)
+        assertEquals(200, get("sources/projects/p1/participants/s-old", alice).status)
+        // s2 is p2's: the p1 path does not reach it, for anyone (R72).
+        assertEquals(403, get("sources/projects/p1/participants/s2", alice).status)
+        assertEquals(403, get("sources/projects/1/participants/s2", alice).status)
+        assertEquals(403, get("projects/1/participants/s2", alice).status)
+        assertEquals(403, get("projects/p1/participants/unknown", alice).status)
+        assertEquals(403, get("sources/projects/p1/participants/s2", jwks.user("root")).status)
+        coVerify(exactly = 0) { sources.getParticipantSources(any(), "s2") }
+        coVerify(exactly = 0) { projects.getProjectParticipant(any(), "s2") }
     }
 
     @Test
@@ -160,9 +219,9 @@ class DelegateResourceAuthTest {
         assertEquals(403, get("config/projects/p2", alice).status)
         assertEquals(403, put("config/projects/p2", "{}", alice).status)
         assertEquals(403, get("sources/projects/p2/participants/x", alice).status)
-        coVerify(exactly = 0) { projects.createGroup(any(), any(), any()) }
-        coVerify(exactly = 0) { projects.deleteGroup(any(), any(), any(), any()) }
-        coVerify(exactly = 0) { configs.updateStudyConfig(any(), any(), any()) }
+        coVerify(exactly = 0) { projects.createGroup(any(), any()) }
+        coVerify(exactly = 0) { projects.deleteGroup(any(), any(), any()) }
+        coVerify(exactly = 0) { configs.updateStudyConfig(any(), any()) }
     }
 
     @Test
@@ -189,7 +248,7 @@ class DelegateResourceAuthTest {
 
     @Test
     fun projects_list_shows_only_readable_projects() {
-        coEvery { projects.getProjects(any()) } returns listOf(listedProject("1"), listedProject("2"))
+        coEvery { projects.getProjects() } returns listOf(listedProject("1"), listedProject("2"))
         val response = get("projects", jwks.user("alice"))
         val body = response.readEntity(String::class.java)
         assertEquals(200, response.status, body)
@@ -221,6 +280,12 @@ class DelegateResourceAuthTest {
             ),
             Json.parseToJsonElement(body.captured),
         )
+        // RFC 7235: the scheme is case-insensitive, and Oathkeeper forwards it as the client sent it.
+        app.target("api/v2/delegate/users").queryParam("projectId", "p1").request()
+            .header("Authorization", jwks.user("alice"))
+            .header(FORWARDED_TOKEN, "bearer hydra-access-token")
+            .post(Entity.json("""{"email":"n@example.org"}"""))
+        assertEquals(listOf("hydra-access-token", "hydra-access-token"), token)
     }
 
     @Test
@@ -286,9 +351,13 @@ class DelegateResourceAuthTest {
         namespace: String,
         obj: String,
         relation: String,
-        subjectId: String,
+        subjectId: String? = null,
+        subjectSet: Pair<String, String>? = null,
     ) {
-        val body = """{"namespace":"$namespace","object":"$obj","relation":"$relation","subject_id":"$subjectId"}"""
+        val subject =
+            subjectId?.let { "\"subject_id\":\"$it\"" }
+                ?: """"subject_set":{"namespace":"${subjectSet!!.first}","object":"${subjectSet.second}","relation":""}"""
+        val body = """{"namespace":"$namespace","object":"$obj","relation":"$relation",$subject}"""
         val request =
             HttpRequest.newBuilder(URI("http://${keto.host}:${keto.getMappedPort(4467)}/admin/relation-tuples"))
                 .timeout(Duration.ofSeconds(10))
