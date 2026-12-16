@@ -1,0 +1,8 @@
+server: {baseUri: "http://0.0.0.0:8081", isJmxEnabled: false}
+serviceAuth: {clientId: platform_backend, clientSecret: e2e-secret, tokenEndpoint: "http://hydra-public:4444/oauth2/token", scope: PROJECT.READ}
+gateway: {jwksUrl: "http://oathkeeper-api:4456/.well-known/jwks.json", issuer: "http://oathkeeper-api:4456/", audience: user-service}
+keto: {readUrl: "http://keto-read:4466"}
+serviceClients: [delegate-api]
+kratos: {baseUrl: "http://kratos:4434", timeoutSeconds: 5, maxRetries: 1}
+managementPortal: {baseUrl: "http://management-portal:8080/managementportal", timeoutSeconds: 5, maxRetries: 1}
+logging: {level: INFO, file: /tmp/user-service.log}
