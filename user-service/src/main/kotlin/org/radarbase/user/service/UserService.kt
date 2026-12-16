@@ -10,6 +10,22 @@ import org.radarbase.user.model.UserDTO
 
 interface UserService {
     /**
+     * The MP project name for a path `projectId`: a numeric id is MP's project id, anything else is the name.
+     * @throws jakarta.ws.rs.NotFoundException for an unknown numeric id
+     * @throws jakarta.ws.rs.ServiceUnavailableException when MP cannot be asked
+     */
+    suspend fun resolveProjectName(projectId: String): String
+
+    /** The MP subject login of participant identity [participantId] in [projectName], or null if it has none. */
+    suspend fun getParticipantLogin(
+        projectName: String,
+        participantId: String,
+    ): String?
+
+    /** The Kratos identity whose traits email is [email], if any. */
+    suspend fun getIdentityByEmail(email: String): KratosUser?
+
+    /**
      * Get all users with information from Kratos and Radar
      * @param projectId The Radar project ID
      * @param authToken The authorization token for Radar API

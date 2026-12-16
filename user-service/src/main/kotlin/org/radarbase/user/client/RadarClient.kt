@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.radarbase.user.config.UserServiceConfig
 import org.radarbase.user.model.KratosSubjectWebhookDTO
 import org.radarbase.user.model.ManagementPortalProxyResponse
+import org.radarbase.user.model.RadarProject
 import org.radarbase.user.model.RadarUser
 import org.radarbase.user.service.ServiceTokenProvider
 import org.slf4j.LoggerFactory
@@ -62,6 +63,20 @@ class RadarClient
                 false
             }
         }
+
+        /** All MP projects (id and name only), or null when MP cannot be asked. */
+        suspend fun getProjects(): List<RadarProject>? =
+            try {
+                val token = tokenProvider.getToken()
+                client
+                    .get {
+                        url("${config.managementPortal.baseUrl}/api/projects?minimized=true")
+                        header(HttpHeaders.Authorization, "Bearer $token")
+                    }.body()
+            } catch (e: Exception) {
+                logger.error("Failed to fetch projects from RADAR: {}", e.javaClass.simpleName)
+                null
+            }
 
         suspend fun getUsers(projectId: String): List<RadarUser> {
             logger.debug("Fetching all users from RADAR for project $projectId")

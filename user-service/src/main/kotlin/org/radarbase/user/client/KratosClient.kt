@@ -93,18 +93,19 @@ class KratosClient
         }
 
         suspend fun getIdentityByEmail(email: String): KratosUser? {
-            logger.debug("Fetching identity by email $email from Kratos")
+            logger.debug("Fetching identity by email from Kratos")
             return try {
                 val token = tokenProvider.getToken()
                 client
                     .get {
                         url("${config.kratos.baseUrl}${kratosConfig.endpoints.identities}")
-                        parameter("email", email)
+                        parameter("credentials_identifier", email)
                         header(HttpHeaders.Authorization, "Bearer $token")
                     }.body<Array<KratosUser>>()
-                    .firstOrNull()
+                    // Kratos ignores filters it does not know and then lists everyone: never take another identity.
+                    .firstOrNull { it.traits.email.equals(email, ignoreCase = true) }
             } catch (e: Exception) {
-                logger.error("Failed to fetch identity by email $email from Kratos", e)
+                logger.error("Failed to fetch identity by email from Kratos: {}", e.javaClass.simpleName)
                 null
             }
         }
@@ -169,7 +170,7 @@ class KratosClient
             email: String,
             method: String = "link",
         ): Boolean {
-            logger.debug("Triggering Kratos recovery email for {}", email)
+            logger.debug("Triggering Kratos recovery email")
             return try {
                 val token = tokenProvider.getToken()
                 val flow =
@@ -190,7 +191,7 @@ class KratosClient
 
                 response.status.value in 200..299
             } catch (e: Exception) {
-                logger.error("Failed to trigger Kratos recovery email for $email", e)
+                logger.error("Failed to trigger Kratos recovery email: {}", e.javaClass.simpleName)
                 false
             }
         }

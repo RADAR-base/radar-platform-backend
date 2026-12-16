@@ -12,6 +12,8 @@ data class UserServiceConfig(
     val kratos: KratosConfig = KratosConfig(),
     val managementPortal: ManagementPortalConfig = ManagementPortalConfig(),
     val logging: LoggingConfig = LoggingConfig(),
+    val gateway: GatewayConfig = GatewayConfig(),
+    val keto: KetoConfig = KetoConfig(),
 ) {
     val resourceConfig: Class<out EnhancerFactory> = UserJwtEnhancerFactory::class.java
 
@@ -21,7 +23,21 @@ data class UserServiceConfig(
         check(
             URI(managementPortal.baseUrl).host != null,
         ) { "Invalid managementPortalBaseUrl: ${managementPortal.baseUrl}" }
+        check(URI(gateway.jwksUrl).host != null) { "Invalid gateway.jwksUrl: ${gateway.jwksUrl}" }
+        check(gateway.issuer.isNotBlank() && gateway.audience.isNotBlank()) { "gateway.issuer and gateway.audience are required" }
+        check(URI(keto.readUrl).host != null) { "Invalid keto.readUrl: ${keto.readUrl}" }
     }
+
+    /** Oathkeeper's `id_token` mutator: its JWKS, issuer and the audience it signs for this service. */
+    data class GatewayConfig(
+        val jwksUrl: String = "",
+        val issuer: String = "",
+        val audience: String = "user-service",
+    )
+
+    data class KetoConfig(
+        val readUrl: String = "http://keto-read:4466",
+    )
 
     data class ServerConfig(
         val baseUri: String = "http://0.0.0.0:8081",

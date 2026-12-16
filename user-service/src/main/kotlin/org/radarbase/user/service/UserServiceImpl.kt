@@ -2,6 +2,9 @@ package org.radarbase.user.service
 
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
+import jakarta.ws.rs.BadRequestException
+import jakarta.ws.rs.NotFoundException
+import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -35,6 +38,24 @@ class UserServiceImpl
         private val userMutex = Mutex()
         private val participantMutex = Mutex()
 
+        override suspend fun resolveProjectName(projectId: String): String {
+            // shortcut: an MP project whose name is all digits cannot be addressed by name; rename it if one appears.
+            if (projectId.isEmpty() || projectId.any { it !in '0'..'9' }) return projectId
+            val id = projectId.toLongOrNull() ?: throw NotFoundException()
+            val projects = radarClient.getProjects() ?: throw ServiceUnavailableException("Management Portal unavailable")
+            return projects.find { it.id == id }?.projectName ?: throw NotFoundException()
+        }
+
+        override suspend fun getParticipantLogin(
+            projectName: String,
+            participantId: String,
+        ): String? {
+            val kratosUser = kratosClient.getIdentity(participantId)?.takeIf { it.schemaId == PARTICIPANT_SCHEMA_ID }
+            return resolveRadarParticipantId(projectName, participantId, kratosUser)
+        }
+
+        override suspend fun getIdentityByEmail(email: String): KratosUser? = kratosClient.getIdentityByEmail(email)
+
         override suspend fun getUsers(
             projectId: String,
             authToken: String,
@@ -51,9 +72,10 @@ class UserServiceImpl
             authToken: String,
         ): CombinedUser? {
             // userId is the Kratos identity ID; resolve Radar ID (login) for Radar API calls
+            // Only users of this project: the caller's permit is on the project, not on every identity.
+            val radarId = resolveRadarUserId(projectId, userId) ?: return null
             val kratosUser = kratosClient.getIdentity(userId)
-            val radarId = resolveRadarUserId(projectId, userId)
-            val radarUser = radarId?.let { radarClient.getUser(projectId, it) }
+            val radarUser = radarClient.getUser(projectId, radarId)
 
             return if (radarUser != null || kratosUser != null) {
                 createCombinedUser(radarUser, kratosUser, projectId)
@@ -67,7 +89,8 @@ class UserServiceImpl
             email: String,
             authToken: String,
         ): CombinedUser? {
-            val kratosUser = kratosClient.getIdentityByEmail(email)
+            val kratosUser = kratosClient.getIdentityByEmail(email) ?: return null
+            if (resolveRadarUserId(projectId, kratosUser.id) == null) return null
             return createCombinedUser(null, kratosUser, projectId)
         }
 
@@ -130,14 +153,16 @@ class UserServiceImpl
         ): CombinedUser? {
             logger.debug("Updating user $userId for project $projectId (userId = Kratos identity ID)")
             // userId is the Kratos identity ID; resolve Radar ID (login) for Radar API calls
+            // Only users of this project: the caller's permit is on the project, not on every identity.
+            val radarId = resolveRadarUserId(projectId, userId) ?: return null
             val currentKratosUser = kratosClient.getIdentity(userId)
-            val radarId = resolveRadarUserId(projectId, userId)
-            val currentRadarUser = radarId?.let { radarClient.getUser(projectId, it) }
+            val currentRadarUser = radarClient.getUser(projectId, radarId)
 
             if (currentRadarUser == null && currentKratosUser == null) {
                 logger.warn("User $userId not found in either Radar or Kratos")
                 return null
             }
+            rejectForbiddenChanges(updateRequest, currentKratosUser)
 
             var updatedRadarUser: RadarUser? = null
             var updatedKratosUser: KratosUser? = null
@@ -202,6 +227,7 @@ class UserServiceImpl
                 logger.warn("Participant $participantId not found in either Radar or Kratos")
                 return null
             }
+            rejectForbiddenChanges(updateRequest, currentKratosUser)
 
             var updatedRadarParticipant: RadarUser? = null
             var updatedKratosUser: KratosUser? = null
@@ -330,6 +356,19 @@ class UserServiceImpl
             return kratosClient.triggerRecoveryEmail(request.email, method)
         }
 
+        /** Checked before anything is written. */
+        private fun rejectForbiddenChanges(
+            updateRequest: UpdateUserRequest,
+            currentKratosUser: KratosUser?,
+        ) {
+            // MP is the only writer of metadata_public: its roles, authorities and scope end up in access tokens.
+            if (updateRequest.metadataPublic != null) throw BadRequestException("metadataPublic cannot be changed")
+            // Project membership is MP's: traits replace the identity's traits whole, so projects must stay as they are.
+            if (updateRequest.traits != null && updateRequest.traits.projects != currentKratosUser?.traits?.projects) {
+                throw BadRequestException("traits.projects cannot be changed")
+            }
+        }
+
         /**
          * Apply updates to a RadarUser object based on the update request
          */
@@ -363,12 +402,10 @@ class UserServiceImpl
                 }
 
             val updatedState = updateRequest.state ?: currentUser.state
-            val updatedMetadataPublic = updateRequest.metadataPublic ?: currentUser.metadataPublic
 
             return currentUser.copy(
                 state = updatedState,
                 traits = updatedTraits,
-                metadataPublic = updatedMetadataPublic,
             )
         }
 
@@ -440,7 +477,7 @@ class UserServiceImpl
                 ?.userId
 
         companion object {
-            private val PARTICIPANT_SCHEMA_ID = "subject"
+            const val PARTICIPANT_SCHEMA_ID = "subject"
             private val RESEARCHER_SCHEMA_ID = "researcher"
             private val ADMIN_SCHEMA_ID = "admin"
         }

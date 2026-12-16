@@ -2,264 +2,143 @@ package org.radarbase.user.api
 
 import io.mockk.coEvery
 import io.mockk.mockk
-import jakarta.ws.rs.core.Application
 import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.Response
-import org.glassfish.jersey.internal.inject.AbstractBinder
+import org.glassfish.jersey.client.ClientConfig
 import org.glassfish.jersey.server.ResourceConfig
 import org.glassfish.jersey.test.JerseyTest
-import org.glassfish.jersey.test.grizzly.GrizzlyTestContainerFactory
-import org.glassfish.jersey.test.spi.TestContainerFactory
+import org.glassfish.jersey.test.TestProperties
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.radarbase.jersey.service.AsyncCoroutineService
-import org.radarbase.user.config.UserServiceConfig
-import org.radarbase.user.resource.UserResource
 import org.radarbase.user.service.CombinedUser
 import org.radarbase.user.service.UserService
 
-class UserResourceTest : JerseyTest() {
-    private lateinit var userService: UserService
+/**
+ * Response mapping of [org.radarbase.user.resource.UserResource], on the production wiring (gateway-auth filter,
+ * radar-jersey's async coroutine service) with the service mocked and a Keto that allows everything.
+ * Authorization itself is covered by [UserResourceAuthTest].
+ */
+class UserResourceTest {
+    private val jwks = TestJwks()
+    private val keto = KetoStub(allowed = true)
+    private val userService = mockk<UserService>(relaxed = true)
+    private val authToken = jwks.user("alice")
+    private val projectId = "test-project"
 
-    override fun getTestContainerFactory(): TestContainerFactory = GrizzlyTestContainerFactory()
+    private val jersey =
+        object : JerseyTest() {
+            override fun configure(): ResourceConfig {
+                forceSet(TestProperties.CONTAINER_PORT, "0")
+                return userServiceApp(jwks.config(keto.url)) {
+                    bind(userService).to(UserService::class.java).ranked(10)
+                }
+            }
 
-    override fun configure(): Application {
-        userService = mockk(relaxed = true)
-        val asyncCoroutineService = mockk<AsyncCoroutineService>(relaxed = true)
-        val config = mockk<UserServiceConfig>(relaxed = true)
-
-        return ResourceConfig(UserResource::class.java)
-            .register(
-                object : AbstractBinder() {
-                    override fun configure() {
-                        bind(userService).to(UserService::class.java)
-                        bind(asyncCoroutineService).to(AsyncCoroutineService::class.java)
-                        bind(config).to(UserServiceConfig::class.java)
-                    }
-                },
-            )
-    }
+            override fun configureClient(config: ClientConfig) {
+                config.withTimeouts()
+            }
+        }
 
     @BeforeEach
-    override fun setUp() {
-        super.setUp()
+    fun setUp() {
+        coEvery { userService.resolveProjectName(any()) } answers { firstArg() }
+        jersey.setUp()
     }
 
     @AfterEach
-    override fun tearDown() {
-        super.tearDown()
+    fun tearDown() {
+        jersey.tearDown()
+        keto.close()
+        jwks.close()
     }
+
+    private fun get(
+        path: String,
+        authorization: String? = authToken,
+    ): Response =
+        jersey.target("/user-service/$path").request()
+            .apply { authorization?.let { header(HttpHeaders.AUTHORIZATION, it) } }
+            .get()
+
+    private fun combinedUser(
+        id: String,
+        email: String,
+    ) = CombinedUser(id = id, email = email, radarMpId = "mp1", radarInfo = null, kratosInfo = null, projectId = projectId)
 
     @Test
     fun `test getUsers returns OK with users list`() {
-        val projectId = "test-project"
-        val authToken = "Bearer test-token"
-        val expectedUsers =
-            listOf(
-                CombinedUser(
-                    id = "user1",
-                    email = "user1@test.com",
-                    radarMpId = "mp1",
-                    radarInfo = null,
-                    kratosInfo = null,
-                    projectId = projectId,
-                ),
-            )
+        coEvery { userService.getUsers(projectId, authToken) } returns listOf(combinedUser("user1", "user1@test.com"))
 
-        coEvery { userService.getUsers(projectId, authToken) } returns expectedUsers
-
-        val response =
-            target("/user-service/project/$projectId/users")
-                .request()
-                .header(HttpHeaders.AUTHORIZATION, authToken)
-                .get()
+        val response = get("project/$projectId/users")
 
         assertEquals(Response.Status.OK.statusCode, response.status)
-        val users = response.readEntity(List::class.java)
-        assertEquals(expectedUsers.size, users.size)
+        assertEquals(1, response.readEntity(List::class.java).size)
     }
 
     @Test
     fun `test getUser returns OK with user details`() {
-        val projectId = "test-project"
-        val userId = "user1"
-        val authToken = "Bearer test-token"
-        val expectedUser =
-            CombinedUser(
-                id = userId,
-                email = "user1@test.com",
-                radarMpId = "mp1",
-                radarInfo = null,
-                kratosInfo = null,
-                projectId = projectId,
-            )
+        coEvery { userService.getUser(projectId, "user1", authToken) } returns combinedUser("user1", "user1@test.com")
 
-        coEvery { userService.getUser(projectId, userId, authToken) } returns expectedUser
-
-        val response =
-            target("/user-service/project/$projectId/user/$userId")
-                .request()
-                .header(HttpHeaders.AUTHORIZATION, authToken)
-                .get()
+        val response = get("project/$projectId/user/user1")
 
         assertEquals(Response.Status.OK.statusCode, response.status)
-        val user = response.readEntity(CombinedUser::class.java)
-        assertEquals(userId, user.id)
+        assertEquals("user1", response.readEntity(Map::class.java)["id"])
     }
 
     @Test
     fun `test getUser returns NOT_FOUND when user doesn't exist`() {
-        val projectId = "test-project"
-        val userId = "non-existent"
-        val authToken = "Bearer test-token"
+        coEvery { userService.getUser(projectId, "non-existent", authToken) } returns null
 
-        coEvery { userService.getUser(projectId, userId, authToken) } returns null
-
-        val response =
-            target("/user-service/project/$projectId/user/$userId")
-                .request()
-                .header(HttpHeaders.AUTHORIZATION, authToken)
-                .get()
-
-        assertEquals(Response.Status.NOT_FOUND.statusCode, response.status)
+        assertEquals(Response.Status.NOT_FOUND.statusCode, get("project/$projectId/user/non-existent").status)
     }
 
     @Test
     fun `test getUserByEmail returns OK with user details`() {
-        val projectId = "test-project"
         val email = "user1@test.com"
-        val authToken = "Bearer test-token"
-        val expectedUser =
-            CombinedUser(
-                id = "user1",
-                email = email,
-                radarMpId = "mp1",
-                radarInfo = null,
-                kratosInfo = null,
-                projectId = projectId,
-            )
+        coEvery { userService.getUserByEmail(projectId, email, authToken) } returns combinedUser("user1", email)
 
-        coEvery { userService.getUserByEmail(projectId, email, authToken) } returns expectedUser
-
-        val response =
-            target("/user-service/project/$projectId/user/email/$email")
-                .request()
-                .header(HttpHeaders.AUTHORIZATION, authToken)
-                .get()
+        val response = get("project/$projectId/user/email/$email")
 
         assertEquals(Response.Status.OK.statusCode, response.status)
-        val user = response.readEntity(CombinedUser::class.java)
-        assertEquals(email, user.email)
+        assertEquals(email, response.readEntity(Map::class.java)["email"])
     }
 
     @Test
     fun `test getParticipants returns OK with participants list`() {
-        val projectId = "test-project"
-        val authToken = "Bearer test-token"
-        val expectedParticipants =
-            listOf(
-                CombinedUser(
-                    id = "participant1",
-                    email = "participant1@test.com",
-                    radarMpId = "mp1",
-                    radarInfo = null,
-                    kratosInfo = null,
-                    projectId = projectId,
-                ),
-            )
+        coEvery { userService.getParticipants(projectId, authToken) } returns
+            listOf(combinedUser("participant1", "participant1@test.com"))
 
-        coEvery { userService.getParticipants(projectId, authToken) } returns expectedParticipants
-
-        val response =
-            target("/user-service/project/$projectId/participants")
-                .request()
-                .header(HttpHeaders.AUTHORIZATION, authToken)
-                .get()
+        val response = get("project/$projectId/participants")
 
         assertEquals(Response.Status.OK.statusCode, response.status)
-        val participants = response.readEntity(List::class.java)
-        assertEquals(expectedParticipants.size, participants.size)
+        assertEquals(1, response.readEntity(List::class.java).size)
     }
 
     @Test
     fun `test getParticipant returns OK with participant details`() {
-        val projectId = "test-project"
-        val participantId = "participant1"
-        val authToken = "Bearer test-token"
-        val expectedParticipant =
-            CombinedUser(
-                id = participantId,
-                email = "participant1@test.com",
-                radarMpId = "mp1",
-                radarInfo = null,
-                kratosInfo = null,
-                projectId = projectId,
-            )
+        coEvery { userService.getParticipantLogin(projectId, "participant1") } returns "sub-1"
+        coEvery { userService.getParticipant(projectId, "participant1", authToken) } returns
+            combinedUser("participant1", "participant1@test.com")
 
-        coEvery { userService.getParticipant(projectId, participantId, authToken) } returns expectedParticipant
-
-        val response =
-            target("/user-service/project/$projectId/participants/$participantId")
-                .request()
-                .header(HttpHeaders.AUTHORIZATION, authToken)
-                .get()
+        val response = get("project/$projectId/participants/participant1")
 
         assertEquals(Response.Status.OK.statusCode, response.status)
-        val participant = response.readEntity(CombinedUser::class.java)
-        assertEquals(participantId, participant.id)
+        assertEquals("participant1", response.readEntity(Map::class.java)["id"])
     }
 
     @Test
     fun `test getParticipant returns NOT_FOUND when participant doesn't exist`() {
-        val projectId = "test-project"
-        val participantId = "non-existent"
-        val authToken = "Bearer test-token"
+        coEvery { userService.getParticipantLogin(projectId, "non-existent") } returns null
 
-        coEvery { userService.getParticipant(projectId, participantId, authToken) } returns null
-
-        val response =
-            target("/user-service/project/$projectId/participants/$participantId")
-                .request()
-                .header(HttpHeaders.AUTHORIZATION, authToken)
-                .get()
-
-        assertEquals(Response.Status.NOT_FOUND.statusCode, response.status)
+        assertEquals(Response.Status.NOT_FOUND.statusCode, get("project/$projectId/participants/non-existent").status)
     }
 
     @Test
     fun `test endpoints return UNAUTHORIZED when auth token is missing`() {
-        val projectId = "test-project"
-        val userId = "user1"
-        val participantId = "participant1"
-
-        // Test getUsers
-        var response =
-            target("/user-service/project/$projectId/users")
-                .request()
-                .get()
-        assertEquals(Response.Status.OK.statusCode, response.status)
-
-        // Test getUser
-        response =
-            target("/user-service/project/$projectId/user/$userId")
-                .request()
-                .get()
-        assertEquals(Response.Status.OK.statusCode, response.status)
-
-        // Test getParticipants
-        response =
-            target("/user-service/project/$projectId/participants")
-                .request()
-                .get()
-        assertEquals(Response.Status.UNAUTHORIZED.statusCode, response.status)
-
-        // Test getParticipant
-        response =
-            target("/user-service/project/$projectId/participants/$participantId")
-                .request()
-                .get()
-        assertEquals(Response.Status.UNAUTHORIZED.statusCode, response.status)
+        for (path in listOf("users", "user/user1", "participants", "participants/participant1")) {
+            assertEquals(Response.Status.UNAUTHORIZED.statusCode, get("project/$projectId/$path", null).status, path)
+        }
     }
 }

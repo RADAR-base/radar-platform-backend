@@ -3,15 +3,18 @@ package org.radarbase.user.client
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -41,13 +44,8 @@ class RadarClientTest {
                     )
             }
 
-        mockEngine =
-            MockEngine { _: HttpRequestData ->
-                respond(
-                    content =
-                        ByteReadChannel(
-                            """[
-                    {
+        // MP shapes: a list for .../users, one object for .../users/{login}.
+        val user = """{
                         "id": 1,
                         "externalLink": "https://example.com/user/1",
                         "externalId": "ext-123",
@@ -86,15 +84,22 @@ class RadarClientTest {
                         },
                         "login": "testuser",
                         "identity": "test-identity"
-                    }
-                ]""",
-                        ),
+                    }"""
+        mockEngine =
+            MockEngine { request: HttpRequestData ->
+                val list = request.url.encodedPath.endsWith("/users")
+                respond(
+                    content = ByteReadChannel(if (list) "[$user]" else user),
                     status = HttpStatusCode.OK,
                     headers = headersOf(HttpHeaders.ContentType, "application/json"),
                 )
             }
 
-        mockClient = HttpClient(mockEngine)
+        mockClient =
+            HttpClient(mockEngine) {
+                // As KtorClientFactory does: without it no body can be read.
+                install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            }
         ktorClientFactory =
             mockk<KtorClientFactory>().apply {
                 every { createClient(any(), any(), any()) } returns mockClient
@@ -207,7 +212,11 @@ class RadarClientTest {
                         status = HttpStatusCode.NotFound,
                     )
                 }
-            mockClient = HttpClient(mockEngine)
+            mockClient =
+                HttpClient(mockEngine) {
+                    // As KtorClientFactory does: without it no body can be read.
+                    install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+                }
             every { ktorClientFactory.createClient(any(), any(), any()) } returns mockClient
 
             val testTokenProvider =
@@ -232,7 +241,11 @@ class RadarClientTest {
                         headers = headersOf(HttpHeaders.ContentType, "application/json"),
                     )
                 }
-            mockClient = HttpClient(mockEngine)
+            mockClient =
+                HttpClient(mockEngine) {
+                    // As KtorClientFactory does: without it no body can be read.
+                    install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+                }
             every { ktorClientFactory.createClient(any(), any(), any()) } returns mockClient
 
             val testTokenProvider =

@@ -12,6 +12,7 @@ import org.radarbase.user.client.KratosClient
 import org.radarbase.user.client.RadarClient
 import org.radarbase.user.model.CreateParticipantRequest
 import org.radarbase.user.model.KratosCreateIdentityRequest
+import org.radarbase.user.model.KratosProject
 import org.radarbase.user.model.KratosSubjectWebhookDTO
 import org.radarbase.user.model.KratosTraits
 import org.radarbase.user.model.KratosUser
@@ -39,7 +40,8 @@ class UserServiceImplCreateParticipantTest {
                     schemaUrl = "http://kratos/schemas/subject",
                     state = "active",
                     stateChangedAt = null,
-                    traits = KratosTraits(email = request.email),
+                    // Kratos echoes the traits it was given, projects included.
+                    traits = KratosTraits(email = request.email, projects = listOf(KratosProject(projectId, null, request.projectUserId))),
                     verifiableAddresses = emptyList(),
                     recoveryAddresses = emptyList(),
                     metadataPublic = null,
@@ -52,7 +54,7 @@ class UserServiceImplCreateParticipantTest {
             val capturedCreateReq = slot<KratosCreateIdentityRequest>()
             coEvery { kratosClient.createIdentity(capture(capturedCreateReq)) } returns createdIdentity
             coEvery { radarClient.callKratosSubjectsWebhook(any()) } returns true
-            coEvery { radarClient.getParticipant(projectId, createdIdentity.id) } returns null
+            coEvery { radarClient.getParticipant(projectId, request.projectUserId) } returns null
 
             val result = userService.createParticipant(projectId, request, "Bearer token")
 
