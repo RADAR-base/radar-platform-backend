@@ -13,15 +13,18 @@ import jakarta.ws.rs.ForbiddenException
 import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 
-/** Asks Keto's read API whether the caller holds a permit. Any Keto failure is a 503, never an allow. */
-class KetoChecker(readUrl: String) {
+/**
+ * Asks Keto's read API whether the caller holds a permit. Any Keto failure is a 503, never an allow.
+ * Owns an HTTP client: use one instance per service and [close] it on shutdown.
+ */
+class KetoChecker(readUrl: String) : AutoCloseable {
     private val checkUrl = "${readUrl.trimEnd('/')}/relation-tuples/check/openapi"
 
     private val client =
@@ -64,7 +67,10 @@ class KetoChecker(readUrl: String) {
                     setBody(body.toString())
                 }
             check(response.status.isSuccess()) { "status ${response.status.value}" }
-            Json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("allowed").jsonPrimitive.boolean
+            val allowed = Json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("allowed").jsonPrimitive
+            // Only a JSON boolean counts; "true" as a string, numbers or null are a broken answer.
+            check(!allowed.isString) { "allowed is not a boolean" }
+            checkNotNull(allowed.booleanOrNull) { "allowed is not a boolean" }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -72,12 +78,15 @@ class KetoChecker(readUrl: String) {
                 "keto_check_error namespace={} permit={} subject={} error={}",
                 namespace,
                 permit,
-                identity.ketoSubjectId,
+                // MP logins may be email addresses; logs carry no emails.
+                identity.ketoSubjectId.takeUnless { '@' in it } ?: "<redacted>",
                 e.message ?: e.javaClass.simpleName,
             )
             throw ServiceUnavailableException("Authorization service unavailable")
         }
     }
+
+    override fun close() = client.close()
 
     companion object {
         private val logger = LoggerFactory.getLogger(KetoChecker::class.java)

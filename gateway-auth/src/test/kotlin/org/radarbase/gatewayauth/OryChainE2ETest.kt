@@ -215,7 +215,7 @@ class OryChainE2ETest {
         server =
             GrizzlyHttpServerFactory.createHttpServer(
                 URI("http://0.0.0.0:47110/"),
-                ResourceConfig(App::class.java).register(GatewayAuthFilter(verifier, setOf("projects/{name}/status"))),
+                ResourceConfig(App::class.java).register(GatewayAuthFilter(verifier, setOf("GET /projects/{name}/status"))),
             )
         svcToken = clientToken()
         alice = userToken("alice")
@@ -268,11 +268,11 @@ class OryChainE2ETest {
         val c = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).cookieHandler(CookieManager()).build()
         val q = "client_id=app-client&response_type=code&scope=openid&state=state-12345678&audience=platform-backend&redirect_uri=" + enc("http://localhost:9/cb")
         val fix = { u: String -> u.replace("http://hydra:4444", hydraPub) }
-        var r = call("GET", "$hydraPub/oauth2/auth?$q", client = c)
+        call("GET", "$hydraPub/oauth2/auth?$q", client = c)
         val loginChallenge = lastLocation.substringAfter("login_challenge=").substringBefore("&")
         val json = mapOf("Content-Type" to "application/json")
-        r = call("PUT", "$hydraAdmin/admin/oauth2/auth/requests/login/accept?login_challenge=$loginChallenge", json, """{"subject":"$subject"}""", c)
-        r = call("GET", fix(json(r.body)["redirect_to"]!!.jsonPrimitive.content), client = c)
+        var r = call("PUT", "$hydraAdmin/admin/oauth2/auth/requests/login/accept?login_challenge=$loginChallenge", json, """{"subject":"$subject"}""", c)
+        call("GET", fix(json(r.body)["redirect_to"]!!.jsonPrimitive.content), client = c)
         val consentChallenge = lastLocation.substringAfter("consent_challenge=").substringBefore("&")
         val session = if (userName != null) """{"access_token":{"user_name":"$userName"}}""" else "{}"
         r =
@@ -280,7 +280,7 @@ class OryChainE2ETest {
                 "PUT", "$hydraAdmin/admin/oauth2/auth/requests/consent/accept?consent_challenge=$consentChallenge", json,
                 """{"grant_scope":["openid"],"grant_access_token_audience":["platform-backend"],"session":$session}""", c,
             )
-        r = call("GET", fix(json(r.body)["redirect_to"]!!.jsonPrimitive.content), client = c)
+        call("GET", fix(json(r.body)["redirect_to"]!!.jsonPrimitive.content), client = c)
         val code = lastLocation.substringAfter("code=").substringBefore("&")
         r =
             call(
@@ -313,7 +313,7 @@ class OryChainE2ETest {
     fun s1_client_credentials_through_oathkeeper_is_service() {
         val r = call("GET", "$proxy/whoami", bearer(svcToken))
         assertEquals(200, r.status, r.body)
-        assertEquals("svc-client true", r.body)
+        assertEquals("client:svc-client true", r.body)
     }
 
     @Test
@@ -334,11 +334,12 @@ class OryChainE2ETest {
 
     @Test
     @Order(4)
-    fun s1_naive_claims_template_makes_user_without_user_name_a_service() {
-        // Documents a rule-authoring trap (Task 13): forwarding client_id for every token marks nameless user tokens as service.
+    fun s1_naive_claims_template_does_not_make_user_without_user_name_a_service() {
+        // A rule that forwards client_id for every token (user tokens carry it too) must not create a service:
+        // isService needs client_id == sub (ruling R22).
         val r = call("GET", "$proxy/naive/whoami", bearer(aliceNoName))
         assertEquals(200, r.status, r.body)
-        assertEquals("kratos-id-777 true", r.body)
+        assertEquals("kratos-id-777 false", r.body)
     }
 
     // ---------- 2. bypass and forged id_tokens ----------
@@ -424,7 +425,7 @@ class OryChainE2ETest {
 
     @Test
     @Order(30)
-    fun s6_public_pattern_bypasses_auth_for_every_method_FINDING() {
+    fun s6_public_pattern_is_public_for_its_method_only() {
         val seen =
             listOf(
                 "GET",
@@ -436,7 +437,8 @@ class OryChainE2ETest {
                 "OPTIONS",
             ).associateWith { call(it, "$app/projects/x/status").status }
         println("S6 methods direct: $seen")
-        assertTrue(seen.filterKeys { it in setOf("GET", "POST", "PUT", "PATCH", "DELETE") }.values.all { it == 200 }, "$seen")
+        assertEquals(200, seen["GET"], "$seen")
+        assertEquals(setOf(401), seen.filterKeys { it != "GET" }.values.toSet(), "$seen")
         // Through Oathkeeper only GET has a rule: other methods never reach the service.
         val chain = listOf("GET", "POST", "PUT", "DELETE").associateWith { call(it, "$proxy/projects/x/status").status }
         println("S6 methods via chain: $chain")
@@ -451,7 +453,7 @@ class OryChainE2ETest {
             listOf(
                 "/projects/x/status/", "/projects//status", "/projects/x/y/status", "/Projects/x/status", "/projects/x/status;a=b",
                 "/projects/x/status/../../whoami", "/projects/x/status/%2e%2e/%2e%2e/whoami", "/projects/%2e%2e/whoami/status",
-                "/projects/a%2Fb/status", "//projects/x/status", "/projects/x/status?x=/whoami", "/projects/x/status/%2e%2e/data",
+                "/projects/a%2Fb/status", "/projects/x%2fstatus", "/projects/x%5Cstatus", "//projects/x/status", "/projects/x/status?x=/whoami", "/projects/x/status/%2e%2e/data",
             )
         val seen = variants.associateWith { call("GET", app + it).status }
         println("S6 variants direct: $seen")
@@ -462,6 +464,8 @@ class OryChainE2ETest {
                 v == 200 && k != "/projects/x/status/" && k != "//projects/x/status" && !k.endsWith("?x=/whoami")
             }
         assertTrue(leaked.isEmpty(), "unauthenticated 200 for $leaked")
+        // Encoded separators are refused outright (ruling R23).
+        assertEquals(setOf(400), seen.filterKeys { it.contains("%2f", true) || it.contains("%5c", true) }.values.toSet(), "$seen")
     }
 
     // ---------- 4. Keto stopped and hung ----------

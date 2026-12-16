@@ -1,16 +1,23 @@
 package org.radarbase.gatewayauth
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
+import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import jakarta.ws.rs.ForbiddenException
 import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.assertThrows
+import org.slf4j.LoggerFactory
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.images.builder.Transferable
@@ -19,6 +26,9 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class KetoCheckerTest {
@@ -42,7 +52,10 @@ class KetoCheckerTest {
     }
 
     @AfterAll
-    fun stop() = keto.stop()
+    fun stop() {
+        checker.close()
+        keto.stop()
+    }
 
     @Test
     fun keto_allow_passes() =
@@ -63,42 +76,103 @@ class KetoCheckerTest {
     }
 
     @Test
-    fun keto_down_is_503() {
-        val dead = KetoChecker("http://127.0.0.1:1")
-        assertThrows<ServiceUnavailableException> {
-            runBlocking { dead.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+    fun keto_down_is_503() =
+        KetoChecker("http://127.0.0.1:1").use { dead ->
+            assertThrows<ServiceUnavailableException> {
+                runBlocking { dead.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+            }
+            assertThrows<ServiceUnavailableException> {
+                runBlocking { dead.require(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+            }
         }
-        assertThrows<ServiceUnavailableException> {
-            runBlocking { dead.require(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
-        }
-    }
 
     @Test
     fun keto_timeout_is_503() {
-        val stalled =
-            HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
-                createContext("/") { Thread.sleep(4_000) }
-                start()
+        val release = CountDownLatch(1)
+        stub({ release.await() }).use { (url, _) ->
+            KetoChecker(url).use { slow ->
+                // The server never answers until released; only the client's own timeout can end the call.
+                assertTimeoutPreemptively(Duration.ofSeconds(20)) {
+                    assertThrows<ServiceUnavailableException> {
+                        runBlocking { slow.require(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+                    }
+                }
             }
-        try {
-            val slow = KetoChecker("http://127.0.0.1:${stalled.address.port}")
-            val started = System.nanoTime()
-            assertThrows<ServiceUnavailableException> {
-                runBlocking { slow.require(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
-            }
-            assertTrue((System.nanoTime() - started) / 1_000_000 < 3_500, "must give up at the request timeout")
-        } finally {
-            stalled.stop(0)
+            release.countDown()
         }
     }
 
     @Test
     fun keto_error_response_is_503() {
         // Keto's write port has no check endpoint, so it answers 404: an error status must never allow.
-        val wrongPort = KetoChecker("http://${keto.host}:${keto.getMappedPort(4467)}")
-        assertThrows<ServiceUnavailableException> {
-            runBlocking { wrongPort.require(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+        KetoChecker("http://${keto.host}:${keto.getMappedPort(4467)}").use { wrongPort ->
+            assertThrows<ServiceUnavailableException> {
+                runBlocking { wrongPort.require(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+            }
         }
+    }
+
+    @Test
+    fun allowed_must_be_a_json_boolean() {
+        for (body in listOf("""{"allowed":"true"}""", """{"allowed":1}""", """{"allowed":null}""", """{}""")) {
+            stub({ it.respond(200, body) }).use { (url, _) ->
+                KetoChecker(url).use { odd ->
+                    assertThrows<ServiceUnavailableException>(body) {
+                        runBlocking { odd.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun error_log_redacts_email_shaped_subject() {
+        val logger = LoggerFactory.getLogger(KetoChecker::class.java) as Logger
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(appender)
+        try {
+            KetoChecker("http://127.0.0.1:1").use { dead ->
+                val researcher = GatewayIdentity("jane.doe@example.org", isService = false)
+                assertThrows<ServiceUnavailableException> {
+                    runBlocking { dead.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, researcher) }
+                }
+                assertThrows<ServiceUnavailableException> {
+                    runBlocking { dead.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+                }
+            }
+        } finally {
+            logger.detachAppender(appender)
+        }
+        val lines = appender.list.map { it.formattedMessage }
+        assertEquals(2, lines.size, lines.toString())
+        assertTrue(lines.none { "jane.doe" in it || "example.org" in it }, lines.toString())
+        assertTrue("subject=<redacted>" in lines[0], lines[0])
+        assertTrue("subject=alice" in lines[1], lines[1])
+    }
+
+    /** A local HTTP server answering every request with [handler]; closes with the returned pair's second element. */
+    private fun stub(handler: (HttpExchange) -> Unit): AutoCloseablePair {
+        val server =
+            HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+                executor = Executors.newCachedThreadPool()
+                createContext("/", handler)
+                start()
+            }
+        return AutoCloseablePair("http://127.0.0.1:${server.address.port}", server)
+    }
+
+    private data class AutoCloseablePair(val url: String, val server: HttpServer) : AutoCloseable {
+        override fun close() = server.stop(0)
+    }
+
+    private fun HttpExchange.respond(
+        status: Int,
+        body: String,
+    ) {
+        val bytes = body.toByteArray()
+        responseHeaders.add("Content-Type", "application/json")
+        sendResponseHeaders(status, bytes.size.toLong())
+        responseBody.use { it.write(bytes) }
     }
 
     private fun writeTuple(

@@ -34,6 +34,7 @@ class TestJwks : AutoCloseable {
 
     fun token(
         audience: String = AUDIENCE,
+        expiresAt: Instant? = Instant.now().plusSeconds(60),
         claims: JWTCreator.Builder.() -> Unit,
     ): String =
         JWT.create()
@@ -41,7 +42,7 @@ class TestJwks : AutoCloseable {
             .withIssuer(ISSUER)
             .withAudience(audience)
             .withIssuedAt(Instant.now())
-            .withExpiresAt(Instant.now().plusSeconds(60))
+            .apply { expiresAt?.let { withExpiresAt(it) } }
             .apply(claims)
             .sign(algorithm)
 

@@ -1,7 +1,8 @@
 // Library: verifies Oathkeeper's id_token and asks Keto. Must not depend on radar-auth.
 configurations.all {
     // The root build adds radar-jersey (which brings radar-auth) to every module.
-    exclude(group = "org.radarbase")
+    exclude(group = "org.radarbase", module = "radar-jersey")
+    exclude(group = "org.radarbase", module = "radar-auth")
 }
 
 dependencies {
