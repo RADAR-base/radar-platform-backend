@@ -7,15 +7,18 @@ import org.radarbase.delegate.model.Participant
 import org.radarbase.delegate.model.Project
 import org.radarbase.delegate.model.ProjectParticipant
 import org.radarbase.delegate.model.User
-import org.radarbase.jersey.service.ProjectService
 import org.slf4j.LoggerFactory
 
+/**
+ * Calls the platform-backend services for [org.radarbase.delegate.api.DelegateResource], which has already checked
+ * Keto for the caller. Project-scoped calls get the project name; caches are per project name, and only hold what
+ * any caller allowed on that project may see.
+ */
 @Singleton
 class DelegateApiService
     @Inject
     constructor(
-        private val projectService: ProjectService,
-        private val delegateProjectService: org.radarbase.delegate.service.ProjectService,
+        private val delegateProjectService: ProjectService,
         private val userService: UserService,
         private val participantService: ParticipantService,
         private val configService: ConfigService,
@@ -29,7 +32,6 @@ class DelegateApiService
             projectId: String,
             authToken: String?,
         ): List<User> {
-            projectService.ensureProject(projectId)
             return userCache.withCache(
                 cacheKey = "users:$projectId",
                 fetchData = { userService.getUsers(projectId, authToken) },
@@ -42,7 +44,6 @@ class DelegateApiService
             userId: String,
             authToken: String?,
         ): User? {
-            projectService.ensureProject(projectId)
             return getUsers(projectId, authToken).find { it.id == userId }
         }
 
@@ -51,8 +52,7 @@ class DelegateApiService
             body: String,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectId)
-            val result = userService.createUser(projectId, body, authToken)
+            val result = userService.createUser(projectId, ForwardedBodies.newUser(body, projectId), authToken)
             userCache.clearCache("users:$projectId")
             return result
         }
@@ -63,8 +63,7 @@ class DelegateApiService
             body: String,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectId)
-            val result = userService.updateUser(projectId, userId, body, authToken)
+            val result = userService.updateUser(projectId, userId, ForwardedBodies.update(body), authToken)
             userCache.clearCache("users:$projectId")
             return result
         }
@@ -73,9 +72,8 @@ class DelegateApiService
             projectId: String,
             authToken: String?,
         ): List<Participant> {
-            projectId.let { projectService.ensureProject(it) }
             return participantCache.withCache(
-                cacheKey = "projectId",
+                cacheKey = "participants:$projectId",
                 fetchData = { participantService.getParticipants(projectId, authToken) },
                 logMessage = "Returning cached participants for project $projectId",
             )
@@ -86,7 +84,6 @@ class DelegateApiService
             participantId: String,
             authToken: String?,
         ): Participant? {
-            projectService.ensureProject(projectId)
             return getParticipants(projectId, authToken).find { it.id == participantId }
         }
 
@@ -95,9 +92,8 @@ class DelegateApiService
             body: String,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectId)
-            val result = participantService.createParticipant(projectId, body, authToken)
-            participantCache.clearCache("projectId")
+            val result = participantService.createParticipant(projectId, ForwardedBodies.newParticipant(body), authToken)
+            participantCache.clearCache("participants:$projectId")
             return result
         }
 
@@ -107,9 +103,8 @@ class DelegateApiService
             body: String,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectId)
-            val result = participantService.updateParticipant(projectId, participantId, body, authToken)
-            participantCache.clearCache("projectId")
+            val result = participantService.updateParticipant(projectId, participantId, ForwardedBodies.update(body), authToken)
+            participantCache.clearCache("participants:$projectId")
             return result
         }
 
@@ -135,7 +130,6 @@ class DelegateApiService
             projectName: String,
             authToken: String?,
         ): List<Group> {
-            projectService.ensureProject(projectName)
             return delegateProjectService.listGroups(projectName, authToken)
         }
 
@@ -144,7 +138,6 @@ class DelegateApiService
             body: String,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectName)
             return delegateProjectService.createGroup(projectName, body, authToken)
         }
 
@@ -154,7 +147,6 @@ class DelegateApiService
             unlinkSubjects: Boolean,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectName)
             return delegateProjectService.deleteGroup(projectName, groupName, unlinkSubjects, authToken)
         }
 

@@ -1,6 +1,7 @@
 package org.radarbase.delegate.api
 
 import jakarta.inject.Inject
+import jakarta.ws.rs.BadRequestException
 import jakarta.ws.rs.Consumes
 import jakarta.ws.rs.DELETE
 import jakarta.ws.rs.GET
@@ -10,17 +11,31 @@ import jakarta.ws.rs.Path
 import jakarta.ws.rs.PathParam
 import jakarta.ws.rs.Produces
 import jakarta.ws.rs.QueryParam
+import jakarta.ws.rs.container.ContainerRequestContext
 import jakarta.ws.rs.core.Context
-import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import kotlinx.coroutines.runBlocking
-import org.radarbase.auth.authorization.Permission
 import org.radarbase.delegate.service.DelegateApiService
 import org.radarbase.delegate.service.DelegateHealthMetric
-import org.radarbase.jersey.auth.Authenticated
-import org.radarbase.jersey.auth.NeedsPermission
+import org.radarbase.delegate.service.ManagementPortalClient
+import org.radarbase.gatewayauth.GatewayAuthFilter
+import org.radarbase.gatewayauth.GatewayIdentity
+import org.radarbase.gatewayauth.KetoChecker
+import org.radarbase.gatewayauth.Namespaces
+import org.radarbase.gatewayauth.Permits
 
+/**
+ * Every route but health needs the caller's Oathkeeper id_token ([GatewayAuthFilter]) and, when it is about a
+ * project, a Keto permit on `Project:{name}` (spec §8.2): `USER_*` for researchers, `SUBJECT_*` for participants,
+ * `PROJECT_READ`/`PROJECT_UPDATE` otherwise. The project comes from the `projectId` query parameter or the path; an
+ * all-digit value is MP's numeric project id and is resolved to the name first. SYS_ADMINs pass every check
+ * ([KetoChecker] asks `Platform:radar` first). Clients (client-credentials tokens) are checked in Keto as
+ * `client:<id>` like anyone else: no route skips Keto.
+ *
+ * Calls to user-service go through Oathkeeper with the caller's own Hydra token, which Oathkeeper forwards here
+ * in [FORWARDED_TOKEN]; the other services get that token directly, as before.
+ */
 @Path("/api/v2/delegate")
 class DelegateResource {
     @Inject
@@ -28,6 +43,15 @@ class DelegateResource {
 
     @Inject
     lateinit var apiService: DelegateApiService
+
+    @Inject
+    lateinit var keto: KetoChecker
+
+    @Inject
+    lateinit var mp: ManagementPortalClient
+
+    @Context
+    lateinit var request: ContainerRequestContext
 
     @GET
     @Path("/health")
@@ -39,41 +63,25 @@ class DelegateResource {
     @Produces(MediaType.APPLICATION_JSON)
     fun healthStatus(): Response = Response.ok(runBlocking { healthMetric.computeStatus() }).build()
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_READ)
     @GET
     @Path("/users")
     @Produces(MediaType.APPLICATION_JSON)
     fun users(
         @QueryParam("projectId") projectId: String?,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        if (projectId == null) {
-            return Response.status(Response.Status.BAD_REQUEST).entity("Project ID is required").build()
-        }
-        val authToken = extractToken(httpHeaders)
-        return Response.ok(runBlocking { apiService.getUsers(projectId, authToken) }).build()
+        return Response.ok(runBlocking { apiService.getUsers(requireProject(projectId, Permits.USER_READ), authToken) }).build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_READ)
     @GET
     @Path("/users/{userId}")
     @Produces(MediaType.APPLICATION_JSON)
     fun user(
-        @QueryParam("projectId") projectId: String? = null,
+        @QueryParam("projectId") projectId: String?,
         @PathParam("userId") userId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        if (projectId == null) {
-            return Response.status(Response.Status.BAD_REQUEST).entity("Project ID is required").build()
-        }
-        val authToken = extractToken(httpHeaders)
-        return Response.ok(runBlocking { apiService.getUser(projectId, userId, authToken) }).build()
+        return Response.ok(runBlocking { apiService.getUser(requireProject(projectId, Permits.USER_READ), userId, authToken) }).build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_UPDATE)
     @POST
     @Path("/users")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -81,13 +89,8 @@ class DelegateResource {
     fun createUser(
         @QueryParam("projectId") projectId: String?,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        if (projectId == null) {
-            return Response.status(Response.Status.BAD_REQUEST).entity("Project ID is required").build()
-        }
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.createUser(projectId, body, authToken) }
+        val (status, responseBody) = runBlocking { apiService.createUser(requireProject(projectId, Permits.USER_CREATE), body, authToken) }
         return Response
             .status(status)
             .entity(responseBody)
@@ -95,8 +98,6 @@ class DelegateResource {
             .build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_UPDATE)
     @PUT
     @Path("/users/{userId}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -105,13 +106,16 @@ class DelegateResource {
         @QueryParam("projectId") projectId: String?,
         @PathParam("userId") userId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        if (projectId == null) {
-            return Response.status(Response.Status.BAD_REQUEST).entity("Project ID is required").build()
-        }
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.updateUser(projectId, userId, body, authToken) }
+        val (status, responseBody) =
+            runBlocking {
+                apiService.updateUser(
+                    requireProject(projectId, Permits.USER_UPDATE),
+                    userId,
+                    body,
+                    authToken,
+                )
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -119,38 +123,29 @@ class DelegateResource {
             .build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_READ)
     @GET
     @Path("/participants")
     @Produces(MediaType.APPLICATION_JSON)
     fun participants(
-        @QueryParam("projectId") projectId: String,
-        @Context httpHeaders: HttpHeaders,
+        @QueryParam("projectId") projectId: String?,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        return Response.ok(runBlocking { apiService.getParticipants(projectId, authToken) }).build()
+        return Response.ok(runBlocking { apiService.getParticipants(requireProject(projectId, Permits.SUBJECT_READ), authToken) }).build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_READ)
     @GET
     @Path("/participants/{participantId}")
     @Produces(MediaType.APPLICATION_JSON)
     fun participant(
         @QueryParam("projectId") projectId: String?,
         @PathParam("participantId") participantId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        if (projectId == null) {
-            return Response.status(Response.Status.BAD_REQUEST).entity("Project ID is required").build()
-        }
-        val authToken = extractToken(httpHeaders)
-        return Response.ok(runBlocking { apiService.getParticipant(projectId, participantId, authToken) }).build()
+        return Response.ok(
+            runBlocking {
+                apiService.getParticipant(requireProject(projectId, Permits.SUBJECT_READ), participantId, authToken)
+            },
+        ).build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_UPDATE)
     @POST
     @Path("/participants")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -158,13 +153,11 @@ class DelegateResource {
     fun createParticipant(
         @QueryParam("projectId") projectId: String?,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        if (projectId == null) {
-            return Response.status(Response.Status.BAD_REQUEST).entity("Project ID is required").build()
-        }
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.createParticipant(projectId, body, authToken) }
+        val (status, responseBody) =
+            runBlocking {
+                apiService.createParticipant(requireProject(projectId, Permits.SUBJECT_CREATE), body, authToken)
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -172,8 +165,6 @@ class DelegateResource {
             .build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_UPDATE)
     @PUT
     @Path("/participants/{participantId}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -182,13 +173,11 @@ class DelegateResource {
         @QueryParam("projectId") projectId: String?,
         @PathParam("participantId") participantId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        if (projectId == null) {
-            return Response.status(Response.Status.BAD_REQUEST).entity("Project ID is required").build()
-        }
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.updateParticipant(projectId, participantId, body, authToken) }
+        val (status, responseBody) =
+            runBlocking {
+                apiService.updateParticipant(requireProject(projectId, Permits.SUBJECT_UPDATE), participantId, body, authToken)
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -199,67 +188,61 @@ class DelegateResource {
     @GET
     @Path("/projects")
     @Produces(MediaType.APPLICATION_JSON)
-    fun projects(
-        @Context httpHeaders: HttpHeaders,
-    ): Response {
-        val authToken = extractToken(httpHeaders)
-        return Response.ok(runBlocking { apiService.getProjects(authToken) }).build()
+    fun projects(): Response {
+        return Response.ok(runBlocking { apiService.getProjects(authToken).filter { readable(it.projectId) } }).build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_READ)
     @GET
     @Path("/projects/{projectId}")
     @Produces(MediaType.APPLICATION_JSON)
     fun project(
         @PathParam("projectId") projectId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        return Response.ok(runBlocking { apiService.getProject(projectId, authToken) }).build()
+        return Response.ok(
+            runBlocking {
+                requireProject(projectId, Permits.PROJECT_READ)
+                apiService.getProject(projectId, authToken)
+            },
+        ).build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_READ)
     @GET
     @Path("/projects/{projectId}/participants")
     @Produces(MediaType.APPLICATION_JSON)
     fun projectParticipants(
         @PathParam("projectId") projectId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        return Response.ok(runBlocking { apiService.getProjectParticipants(projectId, authToken) }).build()
+        return Response.ok(
+            runBlocking {
+                requireProject(projectId, Permits.SUBJECT_READ)
+                apiService.getProjectParticipants(projectId, authToken)
+            },
+        ).build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_READ)
     @GET
     @Path("/projects/{projectId}/participants/{participantId}")
     @Produces(MediaType.APPLICATION_JSON)
     fun projectParticipant(
         @PathParam("projectId") projectId: String,
         @PathParam("participantId") participantId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
         return Response
             .ok(
-                runBlocking { apiService.getProjectParticipant(projectId, participantId, authToken) },
+                runBlocking {
+                    requireProject(projectId, Permits.SUBJECT_READ)
+                    apiService.getProjectParticipant(projectId, participantId, authToken)
+                },
             ).build()
     }
 
-    @Authenticated
-    @NeedsPermission(Permission.PROJECT_READ)
     @GET
     @Path("/projects/{projectName}/groups")
     @Produces(MediaType.APPLICATION_JSON)
     fun listGroups(
         @PathParam("projectName") projectName: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        return Response.ok(runBlocking { apiService.listGroups(projectName, authToken) }).build()
+        return Response.ok(runBlocking { apiService.listGroups(requireProject(projectName, Permits.PROJECT_READ), authToken) }).build()
     }
 
     @POST
@@ -269,10 +252,15 @@ class DelegateResource {
     fun createGroup(
         @PathParam("projectName") projectName: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.createGroup(projectName, body, authToken) }
+        val (status, responseBody) =
+            runBlocking {
+                apiService.createGroup(
+                    requireProject(projectName, Permits.PROJECT_UPDATE),
+                    body,
+                    authToken,
+                )
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -287,12 +275,10 @@ class DelegateResource {
         @PathParam("projectName") projectName: String,
         @PathParam("groupName") groupName: String,
         @QueryParam("unlinkSubjects") unlinkSubjects: Boolean?,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
         val (status, responseBody) =
             runBlocking {
-                apiService.deleteGroup(projectName, groupName, unlinkSubjects ?: false, authToken)
+                apiService.deleteGroup(requireProject(projectName, Permits.PROJECT_UPDATE), groupName, unlinkSubjects ?: false, authToken)
             }
         return Response
             .status(status)
@@ -318,6 +304,7 @@ class DelegateResource {
     ): Response {
         val body =
             runBlocking {
+                requireProject(projectId, Permits.SUBJECT_READ)
                 apiService.getParticipantSources(projectId, participantId)
             }
         return Response.ok(body, MediaType.APPLICATION_JSON).build()
@@ -328,10 +315,8 @@ class DelegateResource {
     @Produces(MediaType.APPLICATION_JSON)
     fun studyConfig(
         @PathParam("projectId") projectId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val body = runBlocking { apiService.getStudyConfig(projectId, authToken) }
+        val body = runBlocking { apiService.getStudyConfig(requireProject(projectId, Permits.PROJECT_READ), authToken) }
         return Response.ok(body, MediaType.APPLICATION_JSON).build()
     }
 
@@ -340,10 +325,8 @@ class DelegateResource {
     @Produces(MediaType.APPLICATION_JSON)
     fun studyProtocol(
         @PathParam("projectId") projectId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val body = runBlocking { apiService.getProtocol(projectId, authToken) }
+        val body = runBlocking { apiService.getProtocol(requireProject(projectId, Permits.PROJECT_READ), authToken) }
         return Response.ok(body, MediaType.APPLICATION_JSON).build()
     }
 
@@ -352,10 +335,8 @@ class DelegateResource {
     @Produces(MediaType.APPLICATION_JSON)
     fun studyEnrolmentSource(
         @PathParam("projectId") projectId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val body = runBlocking { apiService.getEnrolmentSource(projectId, authToken) }
+        val body = runBlocking { apiService.getEnrolmentSource(requireProject(projectId, Permits.PROJECT_READ), authToken) }
         return Response.ok(body, MediaType.APPLICATION_JSON).build()
     }
 
@@ -364,10 +345,8 @@ class DelegateResource {
     @Produces(MediaType.APPLICATION_JSON)
     fun studyEnrolmentLanding(
         @PathParam("projectId") projectId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val body = runBlocking { apiService.getEnrolmentLanding(projectId, authToken) }
+        val body = runBlocking { apiService.getEnrolmentLanding(requireProject(projectId, Permits.PROJECT_READ), authToken) }
         return Response.ok(body, MediaType.APPLICATION_JSON).build()
     }
 
@@ -376,10 +355,8 @@ class DelegateResource {
     @Produces(MediaType.APPLICATION_JSON)
     fun studyEnrolmentProtocol(
         @PathParam("projectId") projectId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val body = runBlocking { apiService.getEnrolmentProtocol(projectId, authToken) }
+        val body = runBlocking { apiService.getEnrolmentProtocol(requireProject(projectId, Permits.PROJECT_READ), authToken) }
         return Response.ok(body, MediaType.APPLICATION_JSON).build()
     }
 
@@ -388,10 +365,8 @@ class DelegateResource {
     @Produces(MediaType.APPLICATION_JSON)
     fun studyQuestionnaires(
         @PathParam("projectId") projectId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val body = runBlocking { apiService.getQuestionnaires(projectId, authToken) }
+        val body = runBlocking { apiService.getQuestionnaires(requireProject(projectId, Permits.PROJECT_READ), authToken) }
         return Response.ok(body, MediaType.APPLICATION_JSON).build()
     }
 
@@ -401,10 +376,8 @@ class DelegateResource {
     fun studyQuestionnaire(
         @PathParam("projectId") projectId: String,
         @PathParam("questionnaireId") questionnaireId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val body = runBlocking { apiService.getQuestionnaire(projectId, questionnaireId, authToken) }
+        val body = runBlocking { apiService.getQuestionnaire(requireProject(projectId, Permits.PROJECT_READ), questionnaireId, authToken) }
         return Response.ok(body, MediaType.APPLICATION_JSON).build()
     }
 
@@ -415,7 +388,6 @@ class DelegateResource {
     fun updateStudyConfig(
         @PathParam("projectId") projectId: String,
         body: String?,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
         if (body.isNullOrBlank()) {
             return Response
@@ -424,8 +396,10 @@ class DelegateResource {
                 .type(MediaType.APPLICATION_JSON)
                 .build()
         }
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.updateStudyConfig(projectId, body, authToken) }
+        val (status, responseBody) =
+            runBlocking {
+                apiService.updateStudyConfig(requireProject(projectId, Permits.PROJECT_UPDATE), body, authToken)
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -440,10 +414,11 @@ class DelegateResource {
     fun updateQuestionnaires(
         @PathParam("projectId") projectId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.updateQuestionnaires(projectId, body, authToken) }
+        val (status, responseBody) =
+            runBlocking {
+                apiService.updateQuestionnaires(requireProject(projectId, Permits.PROJECT_UPDATE), body, authToken)
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -458,10 +433,11 @@ class DelegateResource {
     fun createQuestionnaire(
         @PathParam("projectId") projectId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.createQuestionnaire(projectId, body, authToken) }
+        val (status, responseBody) =
+            runBlocking {
+                apiService.createQuestionnaire(requireProject(projectId, Permits.PROJECT_UPDATE), body, authToken)
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -477,11 +453,16 @@ class DelegateResource {
         @PathParam("projectId") projectId: String,
         @PathParam("questionnaireId") questionnaireId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
         val (status, responseBody) =
-            runBlocking { apiService.updateQuestionnaire(projectId, questionnaireId, body, authToken) }
+            runBlocking {
+                apiService.updateQuestionnaire(
+                    requireProject(projectId, Permits.PROJECT_UPDATE),
+                    questionnaireId,
+                    body,
+                    authToken,
+                )
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -495,11 +476,9 @@ class DelegateResource {
     fun deleteQuestionnaire(
         @PathParam("projectId") projectId: String,
         @PathParam("questionnaireId") questionnaireId: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
         val (status, responseBody) =
-            runBlocking { apiService.deleteQuestionnaire(projectId, questionnaireId, authToken) }
+            runBlocking { apiService.deleteQuestionnaire(requireProject(projectId, Permits.PROJECT_UPDATE), questionnaireId, authToken) }
         return Response
             .status(status)
             .entity(responseBody)
@@ -514,10 +493,11 @@ class DelegateResource {
     fun updateProtocolSource(
         @PathParam("projectId") projectId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.updateProtocolSource(projectId, body, authToken) }
+        val (status, responseBody) =
+            runBlocking {
+                apiService.updateProtocolSource(requireProject(projectId, Permits.PROJECT_UPDATE), body, authToken)
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -532,10 +512,11 @@ class DelegateResource {
     fun updateProtocolBody(
         @PathParam("projectId") projectId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
-        val (status, responseBody) = runBlocking { apiService.updateProtocolBody(projectId, body, authToken) }
+        val (status, responseBody) =
+            runBlocking {
+                apiService.updateProtocolBody(requireProject(projectId, Permits.PROJECT_UPDATE), body, authToken)
+            }
         return Response
             .status(status)
             .entity(responseBody)
@@ -550,11 +531,9 @@ class DelegateResource {
     fun updateEnrolmentSource(
         @PathParam("projectId") projectId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
         val (status, responseBody) =
-            runBlocking { apiService.updateEnrolmentSource(projectId, body, authToken) }
+            runBlocking { apiService.updateEnrolmentSource(requireProject(projectId, Permits.PROJECT_UPDATE), body, authToken) }
         return Response
             .status(status)
             .entity(responseBody)
@@ -569,11 +548,9 @@ class DelegateResource {
     fun updateEnrolmentLandingBody(
         @PathParam("projectId") projectId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
         val (status, responseBody) =
-            runBlocking { apiService.updateEnrolmentLandingBody(projectId, body, authToken) }
+            runBlocking { apiService.updateEnrolmentLandingBody(requireProject(projectId, Permits.PROJECT_UPDATE), body, authToken) }
         return Response
             .status(status)
             .entity(responseBody)
@@ -588,11 +565,9 @@ class DelegateResource {
     fun updateEnrolmentProtocolBody(
         @PathParam("projectId") projectId: String,
         body: String,
-        @Context httpHeaders: HttpHeaders,
     ): Response {
-        val authToken = extractToken(httpHeaders)
         val (status, responseBody) =
-            runBlocking { apiService.updateEnrolmentProtocolBody(projectId, body, authToken) }
+            runBlocking { apiService.updateEnrolmentProtocolBody(requireProject(projectId, Permits.PROJECT_UPDATE), body, authToken) }
         return Response
             .status(status)
             .entity(responseBody)
@@ -600,12 +575,32 @@ class DelegateResource {
             .build()
     }
 
-    private fun extractToken(httpHeaders: HttpHeaders): String? {
-        val authHeader = httpHeaders.getRequestHeader(HttpHeaders.AUTHORIZATION)?.firstOrNull()
-        return if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            authHeader.substring(7)
-        } else {
-            null
-        }
+    private val identity: GatewayIdentity
+        get() = request.getProperty(GatewayAuthFilter.IDENTITY_PROPERTY) as GatewayIdentity
+
+    /** The caller's own Hydra token, as Oathkeeper's `header` mutator forwards it; null when it did not. */
+    private val authToken: String?
+        get() = request.getHeaderString(FORWARDED_TOKEN)?.removePrefix("Bearer ")?.trim()?.ifEmpty { null }
+
+    /** @return the MP project name, after checking [permit] on it (403 deny, 503 Keto error, 404 unknown id). */
+    private suspend fun requireProject(
+        projectId: String?,
+        permit: String,
+    ): String {
+        if (projectId.isNullOrEmpty()) throw BadRequestException("Project ID is required")
+        val name = mp.resolveProjectName(projectId)
+        keto.require(Namespaces.PROJECT, name, permit, identity)
+        return name
+    }
+
+    /** Whether the caller may read the project project-service lists as [listedId]; unknown ones are hidden. */
+    private suspend fun readable(listedId: String): Boolean {
+        val name = mp.nameOfListed(listedId) ?: return false
+        return keto.allowed(Namespaces.PROJECT, name, Permits.PROJECT_READ, identity)
+    }
+
+    companion object {
+        /** Set by Oathkeeper's `header` mutator on delegate-api routes: the caller's `Authorization` header. */
+        const val FORWARDED_TOKEN = "X-Forwarded-Access-Token"
     }
 }

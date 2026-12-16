@@ -31,7 +31,7 @@ class DataSourcesServiceImpl
             logger.debug("Fetching participant sources for project {} and participant {}", projectId, participantId)
 
             return httpClient.get(
-                "$baseUrl/projects/$projectId/participants/$participantId/sources",
+                "$baseUrl/projects/${pathSegment(projectId)}/participants/${pathSegment(participantId)}/sources",
                 { it },
                 authToken = null,
             )

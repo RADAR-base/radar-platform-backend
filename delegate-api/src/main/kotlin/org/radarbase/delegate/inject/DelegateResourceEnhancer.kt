@@ -2,6 +2,9 @@ package org.radarbase.delegate.inject
 
 import jakarta.inject.Singleton
 import org.glassfish.jersey.internal.inject.AbstractBinder
+import org.glassfish.jersey.server.ResourceConfig
+import org.glassfish.jersey.server.spi.Container
+import org.glassfish.jersey.server.spi.ContainerLifecycleListener
 import org.radarbase.delegate.config.DelegateConfig
 import org.radarbase.delegate.service.ConfigService
 import org.radarbase.delegate.service.ConfigServiceImpl
@@ -10,20 +13,26 @@ import org.radarbase.delegate.service.DataSourcesServiceImpl
 import org.radarbase.delegate.service.DelegateApiService
 import org.radarbase.delegate.service.DelegateHealthMetric
 import org.radarbase.delegate.service.HttpClientService
+import org.radarbase.delegate.service.ManagementPortalClient
 import org.radarbase.delegate.service.ParticipantService
 import org.radarbase.delegate.service.ParticipantServiceImpl
 import org.radarbase.delegate.service.UserService
 import org.radarbase.delegate.service.UserServiceImpl
+import org.radarbase.gatewayauth.GatewayAuthFilter
+import org.radarbase.gatewayauth.IdTokenVerifier
+import org.radarbase.gatewayauth.KetoChecker
 import org.radarbase.jersey.enhancer.JerseyResourceEnhancer
 import org.radarbase.jersey.filter.Filters
 import org.radarbase.jersey.service.HealthService
-import org.radarbase.jersey.service.ProjectService
 import org.radarbase.delegate.service.ProjectService as DelegateProjectService
 import org.radarbase.delegate.service.ProjectServiceImpl as DelegateProjectServiceImpl
 
 class DelegateResourceEnhancer(
     private val config: DelegateConfig,
 ) : JerseyResourceEnhancer {
+    /** One Keto client for the service, closed when the application shuts down. */
+    val keto = KetoChecker(config.keto.readUrl)
+
     override val packages: Array<String> =
         arrayOf(
             "org.radarbase.delegate.filter",
@@ -38,12 +47,28 @@ class DelegateResourceEnhancer(
             Filters.logResponse,
         )
 
+    override fun ResourceConfig.enhance() {
+        val verifier = IdTokenVerifier(config.gateway.jwksUrl, config.gateway.issuer, config.gateway.audience)
+        register(GatewayAuthFilter(verifier, PUBLIC_PATHS))
+        register(
+            object : ContainerLifecycleListener {
+                override fun onStartup(container: Container) = Unit
+
+                override fun onReload(container: Container) = Unit
+
+                override fun onShutdown(container: Container) = keto.close()
+            },
+        )
+    }
+
     override fun AbstractBinder.enhance() {
         bind(config)
             .to(DelegateConfig::class.java)
 
-        bind(UnverifiedProjectService::class.java)
-            .to(ProjectService::class.java)
+        bind(keto).to(KetoChecker::class.java)
+
+        bind(ManagementPortalClient::class.java)
+            .to(ManagementPortalClient::class.java)
             .`in`(Singleton::class.java)
 
         bind(DelegateProjectServiceImpl::class.java)
@@ -83,22 +108,13 @@ class DelegateResourceEnhancer(
             .`in`(Singleton::class.java)
     }
 
-    /** Project service without validation of the project's existence. */
-    class UnverifiedProjectService : ProjectService {
-        override suspend fun ensureProject(projectId: String) {
-        }
-
-        override suspend fun ensureOrganization(organizationId: String) {
-        }
-
-        override suspend fun ensureSubject(
-            projectId: String,
-            userId: String,
-        ) {
-        }
-
-        override suspend fun listProjects(organizationId: String): List<String> = emptyList()
-
-        override suspend fun projectOrganization(projectId: String): String = "default"
+    companion object {
+        /** Health probes and the enrolment status (spec §8.3) are the only routes without an id_token. */
+        val PUBLIC_PATHS =
+            setOf(
+                "GET /api/v2/delegate/health",
+                "GET /api/v2/delegate/health/status",
+                "GET /api/v2/delegate/projects/{projectName}/status",
+            )
     }
 }

@@ -20,9 +20,11 @@ import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
+import jakarta.ws.rs.BadRequestException
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.time.Duration
 
 @Singleton
@@ -132,3 +134,12 @@ class HttpClientService
             return response.status.value to response.bodyAsText()
         }
     }
+
+/**
+ * [value] as one encoded URL path segment for the downstream services: project names may hold spaces and
+ * apostrophes, and no id may add segments (`/`) or climb (`.`, `..`).
+ */
+fun pathSegment(value: String): String {
+    if (value.isEmpty() || value == "." || value == "..") throw BadRequestException("Invalid id")
+    return URLEncoder.encode(value, Charsets.UTF_8).replace("+", "%20")
+}

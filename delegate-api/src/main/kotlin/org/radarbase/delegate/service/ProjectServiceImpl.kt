@@ -28,7 +28,7 @@ class ProjectServiceImpl
             authToken: String?,
         ): Project? {
             logger.debug("Fetching project $projectId")
-            return httpClient.getJson("$baseUrl/projects/$projectId", authToken)
+            return httpClient.getJson("$baseUrl/projects/${pathSegment(projectId)}", authToken)
         }
 
         override suspend fun getProjectParticipants(
@@ -36,7 +36,7 @@ class ProjectServiceImpl
             authToken: String?,
         ): List<ProjectParticipant> {
             logger.debug("Fetching participants for project $projectId")
-            return httpClient.getJson("$baseUrl/projects/$projectId/participants", authToken)
+            return httpClient.getJson("$baseUrl/projects/${pathSegment(projectId)}/participants", authToken)
         }
 
         override suspend fun getProjectParticipant(
@@ -45,7 +45,7 @@ class ProjectServiceImpl
             authToken: String?,
         ): ProjectParticipant? {
             logger.debug("Fetching participant $participantId for project $projectId")
-            return httpClient.getJson("$baseUrl/projects/$projectId/participants/$participantId", authToken)
+            return httpClient.getJson("$baseUrl/projects/${pathSegment(projectId)}/participants/${pathSegment(participantId)}", authToken)
         }
 
         override suspend fun listGroups(
@@ -53,7 +53,7 @@ class ProjectServiceImpl
             authToken: String?,
         ): List<Group> {
             logger.debug("Listing groups for project $projectName")
-            return httpClient.getJson("$baseUrl/projects/$projectName/groups", authToken)
+            return httpClient.getJson("$baseUrl/projects/${pathSegment(projectName)}/groups", authToken)
         }
 
         override suspend fun createGroup(
@@ -62,7 +62,7 @@ class ProjectServiceImpl
             authToken: String?,
         ): Pair<Int, String> {
             logger.debug("Creating group for project $projectName")
-            return httpClient.postWithBody("$baseUrl/projects/$projectName/groups", body, authToken)
+            return httpClient.postWithBody("$baseUrl/projects/${pathSegment(projectName)}/groups", body, authToken)
         }
 
         override suspend fun deleteGroup(
@@ -74,9 +74,9 @@ class ProjectServiceImpl
             logger.debug("Deleting group $groupName for project $projectName")
             val url =
                 if (unlinkSubjects) {
-                    "$baseUrl/projects/$projectName/groups/$groupName?unlinkSubjects=true"
+                    "$baseUrl/projects/${pathSegment(projectName)}/groups/${pathSegment(groupName)}?unlinkSubjects=true"
                 } else {
-                    "$baseUrl/projects/$projectName/groups/$groupName"
+                    "$baseUrl/projects/${pathSegment(projectName)}/groups/${pathSegment(groupName)}"
                 }
             return httpClient.delete(url, authToken)
         }

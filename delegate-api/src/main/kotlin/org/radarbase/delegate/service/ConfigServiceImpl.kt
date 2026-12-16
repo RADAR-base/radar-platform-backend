@@ -20,7 +20,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): String {
             logger.debug("Fetching study config for project $projectId")
-            return httpClient.get("$baseUrl/projects/$projectId", { it }, authToken)
+            return httpClient.get("$baseUrl/projects/${pathSegment(projectId)}", { it }, authToken)
         }
 
         override suspend fun getProtocol(
@@ -28,7 +28,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): String {
             logger.debug("Fetching protocol for project $projectId")
-            return httpClient.get("$baseUrl/projects/$projectId/sources/protocol", { it }, authToken)
+            return httpClient.get("$baseUrl/projects/${pathSegment(projectId)}/sources/protocol", { it }, authToken)
         }
 
         override suspend fun getEnrolmentSource(
@@ -36,7 +36,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): String {
             logger.debug("Fetching enrolment source for project $projectId")
-            return httpClient.get("$baseUrl/projects/$projectId/sources/enrolment", { it }, authToken)
+            return httpClient.get("$baseUrl/projects/${pathSegment(projectId)}/sources/enrolment", { it }, authToken)
         }
 
         override suspend fun getEnrolmentLanding(
@@ -44,7 +44,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): String {
             logger.debug("Fetching enrolment landing for project $projectId")
-            return httpClient.get("$baseUrl/projects/$projectId/enrolment/landing", { it }, authToken)
+            return httpClient.get("$baseUrl/projects/${pathSegment(projectId)}/enrolment/landing", { it }, authToken)
         }
 
         override suspend fun getEnrolmentProtocol(
@@ -52,7 +52,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): String {
             logger.debug("Fetching enrolment protocol for project $projectId")
-            return httpClient.get("$baseUrl/projects/$projectId/enrolment/protocol", { it }, authToken)
+            return httpClient.get("$baseUrl/projects/${pathSegment(projectId)}/enrolment/protocol", { it }, authToken)
         }
 
         override suspend fun getQuestionnaires(
@@ -60,7 +60,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): String {
             logger.debug("Fetching questionnaires for project $projectId")
-            return httpClient.get("$baseUrl/projects/$projectId/questionnaires", { it }, authToken)
+            return httpClient.get("$baseUrl/projects/${pathSegment(projectId)}/questionnaires", { it }, authToken)
         }
 
         override suspend fun getQuestionnaire(
@@ -70,7 +70,7 @@ class ConfigServiceImpl
         ): String {
             logger.debug("Fetching questionnaire $questionnaireId for project $projectId")
             return httpClient.get(
-                "$baseUrl/projects/$projectId/questionnaires/$questionnaireId",
+                "$baseUrl/projects/${pathSegment(projectId)}/questionnaires/${pathSegment(questionnaireId)}",
                 { it },
                 authToken,
             )
@@ -82,7 +82,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): Pair<Int, String> {
             logger.info("PUT config/projects/$projectId -> config-service")
-            val result = httpClient.putWithBody("$baseUrl/projects/$projectId", body, authToken)
+            val result = httpClient.putWithBody("$baseUrl/projects/${pathSegment(projectId)}", body, authToken)
             logger.info("PUT config/projects/$projectId response: status={}, body={}", result.first, truncate(result.second, 500))
             return result
         }
@@ -93,7 +93,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): Pair<Int, String> {
             logger.info("PUT config/projects/$projectId/questionnaires -> config-service")
-            val result = httpClient.putWithBody("$baseUrl/projects/$projectId/questionnaires", body, authToken)
+            val result = httpClient.putWithBody("$baseUrl/projects/${pathSegment(projectId)}/questionnaires", body, authToken)
             logger.info("PUT questionnaires response: status={}, body={}", result.first, truncate(result.second, 500))
             return result
         }
@@ -104,7 +104,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): Pair<Int, String> {
             logger.info("POST config/projects/$projectId/questionnaires -> config-service")
-            val result = httpClient.postWithBody("$baseUrl/projects/$projectId/questionnaires", body, authToken)
+            val result = httpClient.postWithBody("$baseUrl/projects/${pathSegment(projectId)}/questionnaires", body, authToken)
             logger.info("POST questionnaire response: status={}, body={}", result.first, truncate(result.second, 500))
             return result
         }
@@ -118,7 +118,7 @@ class ConfigServiceImpl
             logger.info("PUT config/projects/$projectId/questionnaires/$questionnaireId -> config-service")
             val result =
                 httpClient.putWithBody(
-                    "$baseUrl/projects/$projectId/questionnaires/$questionnaireId",
+                    "$baseUrl/projects/${pathSegment(projectId)}/questionnaires/${pathSegment(questionnaireId)}",
                     body,
                     authToken,
                 )
@@ -134,7 +134,7 @@ class ConfigServiceImpl
             logger.info("DELETE config/projects/$projectId/questionnaires/$questionnaireId -> config-service")
             val result =
                 httpClient.delete(
-                    "$baseUrl/projects/$projectId/questionnaires/$questionnaireId",
+                    "$baseUrl/projects/${pathSegment(projectId)}/questionnaires/${pathSegment(questionnaireId)}",
                     authToken,
                 )
             logger.info("DELETE questionnaire response: status={}, body={}", result.first, truncate(result.second, 500))
@@ -149,7 +149,7 @@ class ConfigServiceImpl
             logger.info("PUT config/projects/$projectId/sources/protocol -> config-service")
             val result =
                 httpClient.putWithBody(
-                    "$baseUrl/projects/$projectId/sources/protocol",
+                    "$baseUrl/projects/${pathSegment(projectId)}/sources/protocol",
                     body,
                     authToken,
                 )
@@ -163,7 +163,7 @@ class ConfigServiceImpl
             authToken: String?,
         ): Pair<Int, String> {
             logger.info("PUT config/projects/$projectId/protocol -> config-service")
-            val result = httpClient.putWithBody("$baseUrl/projects/$projectId/protocol", body, authToken)
+            val result = httpClient.putWithBody("$baseUrl/projects/${pathSegment(projectId)}/protocol", body, authToken)
             logger.info("PUT protocol body response: status={}, body={}", result.first, truncate(result.second, 500))
             return result
         }
@@ -176,7 +176,7 @@ class ConfigServiceImpl
             logger.info("PUT config/projects/$projectId/sources/enrolment -> config-service")
             val result =
                 httpClient.putWithBody(
-                    "$baseUrl/projects/$projectId/sources/enrolment",
+                    "$baseUrl/projects/${pathSegment(projectId)}/sources/enrolment",
                     body,
                     authToken,
                 )
@@ -192,7 +192,7 @@ class ConfigServiceImpl
             logger.info("PUT config/projects/$projectId/enrolment/landing -> config-service")
             val result =
                 httpClient.putWithBody(
-                    "$baseUrl/projects/$projectId/enrolment/landing",
+                    "$baseUrl/projects/${pathSegment(projectId)}/enrolment/landing",
                     body,
                     authToken,
                 )
@@ -208,7 +208,7 @@ class ConfigServiceImpl
             logger.info("PUT config/projects/$projectId/enrolment/protocol -> config-service")
             val result =
                 httpClient.putWithBody(
-                    "$baseUrl/projects/$projectId/enrolment/protocol",
+                    "$baseUrl/projects/${pathSegment(projectId)}/enrolment/protocol",
                     body,
                     authToken,
                 )

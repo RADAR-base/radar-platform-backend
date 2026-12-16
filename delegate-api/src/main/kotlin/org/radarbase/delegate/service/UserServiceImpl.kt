@@ -21,7 +21,7 @@ class UserServiceImpl
             authToken: String?,
         ): List<User> {
             logger.debug("Fetching users for project $projectId")
-            return httpClient.getJson("$baseUrl/project/$projectId/users", authToken)
+            return httpClient.getJson("$baseUrl/project/${pathSegment(projectId)}/users", authToken)
         }
 
         override suspend fun getUser(
@@ -30,7 +30,7 @@ class UserServiceImpl
             authToken: String?,
         ): User? {
             logger.debug("Fetching user $userId for project $projectId")
-            return httpClient.getJson("$baseUrl/project/$projectId/user/$userId", authToken)
+            return httpClient.getJson("$baseUrl/project/${pathSegment(projectId)}/user/${pathSegment(userId)}", authToken)
         }
 
         override suspend fun createUser(
@@ -39,7 +39,7 @@ class UserServiceImpl
             authToken: String?,
         ): Pair<Int, String> {
             logger.debug("Creating user for project $projectId")
-            return httpClient.postWithBody("$baseUrl/project/$projectId/users", body, authToken)
+            return httpClient.postWithBody("$baseUrl/project/${pathSegment(projectId)}/users", body, authToken)
         }
 
         override suspend fun updateUser(
@@ -49,6 +49,6 @@ class UserServiceImpl
             authToken: String?,
         ): Pair<Int, String> {
             logger.debug("Updating user $userId for project $projectId")
-            return httpClient.putWithBody("$baseUrl/project/$projectId/user/$userId", body, authToken)
+            return httpClient.putWithBody("$baseUrl/project/${pathSegment(projectId)}/user/${pathSegment(userId)}", body, authToken)
         }
     }

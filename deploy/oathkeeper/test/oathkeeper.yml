@@ -1,0 +1,31 @@
+# Test-only global config for smoke.sh; a deployment's own oathkeeper.yml (radar-oathkeeper chart) sets the same handlers.
+log: {level: info, format: json}
+serve:
+  proxy: {port: 4455}
+  api: {port: 4456}
+access_rules:
+  matching_strategy: regexp
+  repositories: [file:///etc/oathkeeper/rules/platform-backend.yaml]
+authenticators:
+  noop: {enabled: true}
+  jwt:
+    enabled: true
+    config:
+      jwks_urls: [http://hydra:4444/.well-known/jwks.json]
+      trusted_issuers: [http://hydra:4444]
+      target_audience: [platform-backend]
+      allowed_algorithms: [RS256]
+authorizers:
+  allow: {enabled: true}
+mutators:
+  noop: {enabled: true}
+  header: {enabled: true, config: {headers: {}}}
+  id_token:
+    enabled: true
+    config:
+      issuer_url: http://oathkeeper-api:4456/
+      jwks_url: file:///etc/oathkeeper/keys/mutator.jwks.json
+      ttl: 60s
+errors:
+  fallback: [json]
+  handlers: {json: {enabled: true, config: {verbose: false}}}

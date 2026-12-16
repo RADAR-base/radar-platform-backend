@@ -1,17 +1,27 @@
-auth:
-  managementPortal:
-    url: http://management-portal:8080
-  resourceName: res_ManagementPortal
-  issuer: http://hydra-public:4444
-  publicKeyUrls: [
-    "http://hydra-public:4444/.well-known/jwks.json"
-  ]
+# Oathkeeper id_token mutator: every request except health and the enrolment status must carry its id_token
+gateway:
+  jwksUrl: "http://oathkeeper-api:4456/.well-known/jwks.json"
+  issuer: "http://oathkeeper-api:4456/"
+  audience: "delegate-api"
 
+# Ory Keto read API (permission checks)
+keto:
+  readUrl: "http://keto-read:4466"
+
+# Management Portal, read with delegate-api's own client-credentials token (scope PROJECT.READ):
+# project status for GET /projects/{projectName}/status, and numeric project ids to names
+managementPortal:
+  url: http://management-portal:8080/managementportal
+  clientId: delegate-api
+  clientSecret: secret
+  tokenEndpoint: http://hydra-public:4444/oauth2/token
+
+# user-service through Oathkeeper's proxy, with the caller's own token
 userService:
-  baseUrl: http://localhost:8081/user-service
+  baseUrl: http://oathkeeper-proxy:4455/user-service
 
 participantService:
-  baseUrl: http://localhost:8081/user-service
+  baseUrl: http://oathkeeper-proxy:4455/user-service
 
 projectService:
   baseUrl: http://localhost:8082/project-service
@@ -21,5 +31,3 @@ configService:
 
 dataSourcesService:
   baseUrl: http://localhost:8084/data-sources-service
-
-
