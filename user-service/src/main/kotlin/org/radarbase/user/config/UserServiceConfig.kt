@@ -61,8 +61,9 @@ data class UserServiceConfig(
 
     data class KratosConfig(
         val baseUrl: String = "http://kratos:4434",
+        // At most 5 s and 1 retry (GETs only), whatever is set here (R47).
         val timeoutSeconds: Long = 5,
-        val maxRetries: Int = 3,
+        val maxRetries: Int = 1,
         val endpoints: KratosEndpoints = KratosEndpoints(),
     ) {
         data class KratosEndpoints(
@@ -83,12 +84,18 @@ data class UserServiceConfig(
 
     data class ManagementPortalConfig(
         val baseUrl: String = "http://management-portal:8080",
+        // At most 5 s and 1 retry (GETs only), whatever is set here (R47).
         val timeoutSeconds: Long = 5,
-        val maxRetries: Int = 3,
+        val maxRetries: Int = 1,
         val endpoints: ManagementPortalEndpoints = ManagementPortalEndpoints(),
     ) {
         data class ManagementPortalEndpoints(
             val users: String = "/api/projects/{projectId}/users",
+            /**
+             * Where researchers are created: upstream MP's `POST /api/users` (R48). The deployed MP fork's
+             * per-project endpoint is `/api/projects/{projectId}/users`.
+             */
+            val createUser: String = "/api/users",
             val participants: String = "/api/projects/{projectId}/subjects",
             val participant: String = "/api/subjects",
             /**

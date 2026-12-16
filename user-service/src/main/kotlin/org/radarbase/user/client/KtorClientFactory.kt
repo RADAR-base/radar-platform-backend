@@ -30,7 +30,9 @@ class KtorClientFactory {
             }
             // Before HttpTimeout, so that each attempt gets its own timeout instead of sharing a cancelled one.
             install(HttpRequestRetry) {
-                maxRetries = maxRetriesCount
+                // At most one retry, 200 ms after the first try: a hung upstream is a 503 within about 10 s (R47).
+                maxRetries = maxRetriesCount.coerceIn(0, 1)
+                constantDelay(200)
                 // Only reads are repeated: a POST or PUT that timed out may have been applied.
                 retryIf { request, response -> request.method == HttpMethod.Get && response.status.value >= 500 }
                 retryOnExceptionIf { request, cause ->
@@ -40,8 +42,8 @@ class KtorClientFactory {
                 }
             }
             install(HttpTimeout) {
-                // Never longer than 10 s a request (R41).
-                val millis = Duration.ofSeconds(timeoutSeconds.coerceIn(1, 10)).toMillis()
+                // Never longer than 5 s a request (R47).
+                val millis = Duration.ofSeconds(timeoutSeconds.coerceIn(1, 5)).toMillis()
                 requestTimeoutMillis = millis
                 connectTimeoutMillis = millis
             }

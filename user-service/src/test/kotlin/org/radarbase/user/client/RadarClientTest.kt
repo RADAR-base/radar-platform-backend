@@ -24,6 +24,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.radarbase.user.config.UserServiceConfig
+import org.radarbase.user.model.RadarUser
 import org.radarbase.user.service.ServiceTokenProvider
 
 class RadarClientTest {
@@ -230,6 +231,52 @@ class RadarClientTest {
             val user = client.getParticipant("project-1", "non-existent")
 
             assertNull(user)
+        }
+
+    /**
+     * Upstream MP's `GET /api/users` answers with `UserDTO`s (ManagementPortal
+     * `src/main/java/org/radarbase/management/service/dto/UserDTO.kt` and `RoleDTO.kt`, as Jackson writes them:
+     * `isActivated` as `activated`, dates as ISO strings, RoleDTO without nulls). They have no subject fields.
+     */
+    @Test
+    fun `upstream MP UserDTO decodes`() {
+        val users = KtorClientFactory.json.decodeFromString<List<RadarUser>>(javaClass.getResource("/mp/user-dto.json")!!.readText())
+        val user = users.single()
+        assertEquals("jdoe", user.login)
+        assertEquals("8c0a5f6e-0000-4000-8000-000000000007", user.identity)
+        assertEquals(listOf("p1", null, null), user.roles.map { it.projectName })
+        assertEquals("org1", user.roles[1].organizationName)
+        assertEquals("ROLE_SYS_ADMIN", user.roles[2].authorityName)
+    }
+
+    private fun recordingClient(paths: MutableList<String>) =
+        HttpClient(
+            MockEngine { request ->
+                paths += "${request.method.value} ${request.url.encodedPath}"
+                respond(ByteReadChannel("{}"), HttpStatusCode.Created, headersOf(HttpHeaders.ContentType, "application/json"))
+            },
+        ) { install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) } }
+
+    @Test
+    fun `create user goes to upstream POST api users by default`() =
+        runBlocking {
+            val paths = mutableListOf<String>()
+            every { ktorClientFactory.createClient(any(), any(), any()) } returns recordingClient(paths)
+            val upstream = UserServiceConfig(managementPortal = UserServiceConfig.ManagementPortalConfig(baseUrl = "http://mp"))
+            assertEquals(201, RadarClient(upstream, ktorClientFactory, mockk(relaxed = true)).createUserRaw("p1", "{}").status)
+            val fork =
+                UserServiceConfig(
+                    managementPortal =
+                        UserServiceConfig.ManagementPortalConfig(
+                            baseUrl = "http://mp",
+                            endpoints =
+                                UserServiceConfig.ManagementPortalConfig.ManagementPortalEndpoints(
+                                    createUser = "/api/projects/{projectId}/users",
+                                ),
+                        ),
+                )
+            RadarClient(fork, ktorClientFactory, mockk(relaxed = true)).createUserRaw("p1", "{}")
+            assertEquals(listOf("POST /api/users", "POST /api/projects/p1/users"), paths)
         }
 
     @Test

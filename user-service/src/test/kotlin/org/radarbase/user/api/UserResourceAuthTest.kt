@@ -50,10 +50,12 @@ import org.radarbase.user.model.KratosUser
 import org.radarbase.user.model.ManagementPortalProxyResponse
 import org.radarbase.user.model.RadarOrganization
 import org.radarbase.user.model.RadarProject
+import org.radarbase.user.model.RadarRole
 import org.radarbase.user.model.RadarUser
 import org.slf4j.LoggerFactory
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
+import org.testcontainers.containers.wait.strategy.WaitAllStrategy
 import org.testcontainers.images.builder.Transferable
 import org.testcontainers.utility.MountableFile
 import java.net.URI
@@ -79,7 +81,12 @@ class UserResourceAuthTest {
             .withCopyToContainer(MountableFile.forClasspathResource("keto/radar.opl.ts"), "/home/ory/radar.opl.ts")
             .withCommand("serve", "-c", "/home/ory/keto.yml")
             .withExposedPorts(4466, 4467)
-            .waitingFor(Wait.forHttp("/health/ready").forPort(4466))
+            // Both APIs: tuples are written to 4467 as soon as the container is up.
+            .waitingFor(
+                WaitAllStrategy().withStrategy(
+                    Wait.forHttp("/health/ready").forPort(4466),
+                ).withStrategy(Wait.forHttp("/health/ready").forPort(4467)),
+            )
 
     private val jwks = TestJwks()
     private val identities =
@@ -87,7 +94,14 @@ class UserResourceAuthTest {
             researcher("k-r1", "r1", "p1:ROLE_PROJECT_ADMIN"),
             researcher("k-r2", "r2", "p2:ROLE_PROJECT_ADMIN"),
             researcher("k-r3", "r3", "p1:ROLE_PROJECT_ANALYST", "p2:ROLE_PROJECT_ANALYST"),
-            researcher("k-sa", "sa", "ROLE_SYS_ADMIN"),
+            researcher("k-sa", "sa", "ROLE_SYS_ADMIN", "p1:ROLE_PROJECT_ADMIN"),
+            // MP never wrote its roles to Kratos, and MP lists it with none: role data incomplete (M-2).
+            researcher("k-r4", "r4"),
+            researcher("k-org", "orgr", "p1:ROLE_PROJECT_ANALYST", "org1:ROLE_ORGANIZATION_ADMIN"),
+            // Kratos knows p1 only; MP also lists a p2 role (M-5).
+            researcher("k-mpr", "mpr", "p1:ROLE_PROJECT_ANALYST"),
+            // A participant enrolled in p1 and p2 (R49).
+            participant("k-s4", "sub-4", "p1", roles = listOf("p1:ROLE_PARTICIPANT", "p2:ROLE_PARTICIPANT")),
             participant("k-s1", "sub-1", "p1", "p0-former"),
             // Traits are the participant's to edit: they claim sub-1, MP linked the identity to sub-2.
             participant("k-s2", "sub-2", "p1", traitsLogin = "sub-1"),
@@ -111,6 +125,11 @@ class UserResourceAuthTest {
         tuple("User", "r3", "projects", subjectSet = "Project" to "p1")
         tuple("User", "r3", "projects", subjectSet = "Project" to "p2")
         tuple("User", "sa", "projects", subjectSet = "Project" to "p1")
+        for (user in listOf("r4", "orgr", "mpr")) tuple("User", user, "projects", subjectSet = "Project" to "p1")
+        tuple("Organization", "org1", "admins", "carl")
+        tuple("Project", "p1", "organization", subjectSet = "Organization" to "org1")
+        tuple("Subject", "sub-4", "project", subjectSet = "Project" to "p1")
+        tuple("Subject", "sub-4", "self", "sub-4")
         tuple("Subject", "sub-1", "project", subjectSet = "Project" to "p1")
         tuple("Subject", "sub-1", "self", "sub-1")
     }
@@ -127,10 +146,19 @@ class UserResourceAuthTest {
         radar = mockk(relaxed = true)
         coEvery { radar.getProjects() } returns listOf(RadarProject(1, "p1"), RadarProject(2, "p2"))
         coEvery { radar.getOrganizations() } returns listOf(RadarOrganization(5, "org1"))
-        coEvery { radar.getUsers("p1") } returns listOf(radarUser("r1", "k-r1"), radarUser("r3", "k-r3"), radarUser("sa", "k-sa"))
+        coEvery { radar.getUsers("p1") } returns
+            listOf(
+                radarUser("r1", "k-r1"),
+                radarUser("r3", "k-r3"),
+                radarUser("sa", "k-sa"),
+                radarUser("r4", "k-r4"),
+                radarUser("orgr", "k-org"),
+                radarUser("mpr", "k-mpr").copy(roles = listOf(RadarRole(projectName = "p2", authorityName = "ROLE_PROJECT_ANALYST"))),
+            )
         coEvery { radar.getUsers("p2") } returns listOf(radarUser("r2", "k-r2"), radarUser("r3", "k-r3"))
         coEvery { radar.updateUser(any(), any(), any()) } answers { thirdArg() }
         coEvery { radar.getParticipant(any(), "sub-1") } returns radarUser("sub-1", "k-s1", project = "p1")
+        coEvery { radar.getParticipant(any(), "sub-4") } returns radarUser("sub-4", "k-s4", project = "p1")
         coEvery { radar.updateParticipant(any(), any(), any()) } answers { thirdArg() }
         coEvery { kratos.getIdentity(any()) } answers { identities[firstArg()] }
         coEvery { kratos.getIdentityByEmail(any()) } answers {
@@ -328,13 +356,58 @@ class UserResourceAuthTest {
     fun service_is_allowed_only_on_delegate_api_routes() {
         val svc = jwks.service("delegate-api")
         assertEquals(200, get("project/p2/users", svc).status)
-        assertEquals(200, put("project/p2/user/k-r2", """{"state":"inactive"}""", svc).status)
+        assertEquals(200, put("project/p2/user/k-r2", """{"personName":"R2"}""", svc).status)
         assertEquals(200, get("project/p1/participants/k-s1", svc).status)
+        assertEquals(200, put("project/p1/participants/k-s1", """{"studyGroup":"g"}""", svc).status)
         assertEquals(403, get("project/p1/user/k-r1", svc).status)
         assertEquals(403, get("project/p1/user/email/r1@example.org", svc).status)
         assertEquals(403, post("recovery", """{"email":"r1@example.org"}""", svc).status)
         // Services obey the body rules too.
         assertEquals(400, put("project/p2/user/k-r2", """{"metadataPublic":{"mpLogin":"x"}}""", svc).status)
+    }
+
+    @Test
+    fun services_never_change_email_or_state() {
+        // delegate-api forwards the user's own token for writes; a service token moving accounts is a stolen secret (M-1).
+        val svc = jwks.service("delegate-api")
+        assertEquals(403, put("project/p2/user/k-r2", """{"state":"inactive"}""", svc).status)
+        assertEquals(403, put("project/p2/user/k-r2", """{"email":"x@example.org"}""", svc).status)
+        assertEquals(403, put("project/p1/participants/k-s1", """{"state":"inactive"}""", svc).status)
+        assertEquals(403, put("project/p1/participants/k-s1", """{"email":"x@example.org"}""", svc).status)
+        assertNoWrites()
+    }
+
+    @Test
+    fun incomplete_role_data_denies_email_or_state_change() {
+        // Neither Kratos nor MP lists r4's p1 role, so its other projects are unknown too: nobody may move it (M-2).
+        assertEquals(403, put("project/p1/user/k-r4", """{"email":"r4-new@example.org"}""", jwks.user("alice")).status)
+        assertEquals(403, put("project/p1/user/k-r4", """{"state":"inactive"}""", jwks.user("root")).status)
+        assertNoWrites()
+        assertEquals(200, put("project/p1/user/k-r4", """{"personName":"R4"}""", jwks.user("alice")).status)
+    }
+
+    @Test
+    fun organization_and_mp_roles_count_toward_every_scope() {
+        // orgr is an org1 admin: changing it needs Organization:org1#USER_UPDATE, which carl has and alice has not.
+        assertEquals(403, put("project/p1/user/k-org", """{"email":"o-new@example.org"}""", jwks.user("alice")).status)
+        // mpr's p2 role is only in MP's roles.
+        assertEquals(403, put("project/p1/user/k-mpr", """{"email":"m-new@example.org"}""", jwks.user("alice")).status)
+        assertNoWrites()
+        assertEquals(200, put("project/p1/user/k-org", """{"email":"o-new@example.org"}""", jwks.user("carl")).status)
+    }
+
+    @Test
+    fun multi_project_participant_needs_subject_update_on_every_project() {
+        // sub-4 holds participant roles in p1 and p2; alice is staff of p1 only (R49).
+        assertEquals(403, put("project/p1/participants/k-s4", """{"email":"s4-new@example.org"}""", jwks.user("alice")).status)
+        assertEquals(403, put("project/p1/participants/k-s4", """{"state":"inactive"}""", jwks.user("alice")).status)
+        assertEquals(403, post("recovery", """{"email":"sub-4@example.org"}""", jwks.user("alice")).status)
+        assertNoWrites()
+        coVerify(exactly = 0) { kratos.triggerRecoveryEmail(any(), any()) }
+        assertEquals(200, put("project/p1/participants/k-s4", """{"studyGroup":"g"}""", jwks.user("alice")).status)
+        assertEquals(200, put("project/p1/participants/k-s4", """{"state":"inactive"}""", jwks.user("root")).status)
+        // Its own email stays its own to change (R41).
+        assertEquals(200, put("project/p1/participants/k-s4", """{"email":"s4-new@example.org"}""", jwks.user("sub-4")).status)
     }
 
     @Test
@@ -506,8 +579,8 @@ class UserResourceAuthTest {
         shut.setUp()
         runBlocking { checker.require(Namespaces.PROJECT, "p1", Permits.USER_READ, alice) }
         shut.tearDown()
-        // A closed Ktor client cancels the call.
-        assertThrows<kotlinx.coroutines.CancellationException> {
+        // A closed checker never allows.
+        assertThrows<ServiceUnavailableException> {
             runBlocking { checker.require(Namespaces.PROJECT, "p1", Permits.USER_READ, alice) }
         }
     }
@@ -632,11 +705,12 @@ class UserResourceAuthTest {
             login: String?,
             vararg projects: String,
             traitsLogin: String? = login,
+            roles: List<String> = emptyList(),
         ) = identity(
             id,
             "subject",
             KratosTraits("${login ?: id}@example.org", projects.map { KratosProject(it, null, traitsLogin ?: id) }),
-            login?.let { KratosMetadataPublic(mpLogin = it) },
+            login?.let { KratosMetadataPublic(roles = roles, mpLogin = it) },
         )
 
         private fun identity(

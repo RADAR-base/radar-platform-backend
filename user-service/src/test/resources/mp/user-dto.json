@@ -1,0 +1,23 @@
+[
+  {
+    "id": 7,
+    "login": "jdoe",
+    "firstName": "Jane",
+    "lastName": "Doe",
+    "email": "jdoe@example.org",
+    "activated": true,
+    "langKey": "en",
+    "createdBy": "admin",
+    "createdDate": "2026-01-02T10:00:00Z",
+    "lastModifiedBy": "admin",
+    "lastModifiedDate": "2026-01-03T10:00:00Z",
+    "roles": [
+      {"id": 11, "projectId": 1, "projectName": "p1", "authorityName": "ROLE_PROJECT_ADMIN"},
+      {"id": 12, "organizationId": 5, "organizationName": "org1", "authorityName": "ROLE_ORGANIZATION_ADMIN"},
+      {"id": 13, "authorityName": "ROLE_SYS_ADMIN"}
+    ],
+    "authorities": ["ROLE_PROJECT_ADMIN", "ROLE_ORGANIZATION_ADMIN", "ROLE_SYS_ADMIN"],
+    "accessToken": null,
+    "identity": "8c0a5f6e-0000-4000-8000-000000000007"
+  }
+]

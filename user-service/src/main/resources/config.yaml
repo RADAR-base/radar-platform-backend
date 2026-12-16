@@ -29,8 +29,8 @@ serviceClients:
 # Kratos service configuration
 kratos:
   baseUrl: "http://kratos:4434"
-  timeoutSeconds: 5
-  maxRetries: 3
+  timeoutSeconds: 5  # at most 5
+  maxRetries: 1  # GETs only; at most 1
   # Optional: Configure specific endpoints
   endpoints:
     identities: "/admin/kratos/identities"
@@ -39,8 +39,10 @@ kratos:
 # Management Portal (Radar) configuration
 managementPortal:
   baseUrl: "http://management-portal:8080/managementportal"  # no trailing '/'
-  timeoutSeconds: 5
-  maxRetries: 3
+  timeoutSeconds: 5  # at most 5
+  maxRetries: 1  # GETs only; at most 1
+  # Researchers are created with upstream MP's POST /api/users; the MP fork's per-project endpoint:
+  # endpoints: {createUser: "/api/projects/{projectId}/users"}
 
 # Logging configuration
 logging:

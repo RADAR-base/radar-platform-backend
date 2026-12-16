@@ -20,6 +20,7 @@ import org.junit.jupiter.api.assertThrows
 import org.slf4j.LoggerFactory
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
+import org.testcontainers.containers.wait.strategy.WaitAllStrategy
 import org.testcontainers.images.builder.Transferable
 import java.net.InetSocketAddress
 import java.net.URI
@@ -38,7 +39,12 @@ class KetoCheckerTest {
             .withCopyToContainer(Transferable.of(NAMESPACES), "/home/ory/namespaces.ts")
             .withCommand("serve", "-c", "/home/ory/keto.yml")
             .withExposedPorts(4466, 4467)
-            .waitingFor(Wait.forHttp("/health/ready").forPort(4466))
+            // Both APIs: tuples are written to 4467 as soon as the container is up.
+            .waitingFor(
+                WaitAllStrategy().withStrategy(
+                    Wait.forHttp("/health/ready").forPort(4466),
+                ).withStrategy(Wait.forHttp("/health/ready").forPort(4467)),
+            )
 
     private lateinit var checker: KetoChecker
     private val alice = GatewayIdentity("alice", isService = false)
@@ -138,6 +144,62 @@ class KetoCheckerTest {
     }
 
     @Test
+    fun only_a_json_true_allows() {
+        stub({ it.respond(200, """{"allowed":true}""") }).use { (url, _) ->
+            KetoChecker(url).use { assertTrue(runBlocking { it.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }) }
+        }
+        stub({ it.respond(200, """{"allowed":false}""") }).use { (url, _) ->
+            KetoChecker(url).use { assertFalse(runBlocking { it.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }) }
+        }
+    }
+
+    @Test
+    fun connections_are_reused() {
+        // Ktor CIO opened a connection per request and ran out of ephemeral ports under load (R38).
+        val clientPorts = java.util.Collections.synchronizedSet(mutableSetOf<Int>())
+        stub({
+            clientPorts += it.remoteAddress.port
+            it.respond(200, """{"allowed":false}""")
+        }).use { (url, _) ->
+            KetoChecker(url).use { checker ->
+                repeat(20) { runBlocking { checker.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) } }
+            }
+        }
+        assertTrue(clientPorts.size <= 2, "connections: ${clientPorts.size}")
+    }
+
+    @Test
+    fun a_stalled_body_is_503() {
+        val release = CountDownLatch(1)
+        stub({
+            it.sendResponseHeaders(200, 0)
+            it.responseBody.write("""{"allo""".toByteArray())
+            it.responseBody.flush()
+            release.await()
+        }).use { (url, _) ->
+            KetoChecker(url).use { slow ->
+                // Headers arrive at once; only a timeout over the whole call ends it.
+                assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+                    assertThrows<ServiceUnavailableException> {
+                        runBlocking { slow.require(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+                    }
+                }
+            }
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun a_closed_checker_never_allows() {
+        stub({ it.respond(200, """{"allowed":true}""") }).use { (url, _) ->
+            val closed = KetoChecker(url).apply { close() }
+            assertThrows<ServiceUnavailableException> {
+                runBlocking { closed.allowed(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_READ, alice) }
+            }
+        }
+    }
+
+    @Test
     fun error_log_redacts_email_shaped_subject() {
         val logger = LoggerFactory.getLogger(KetoChecker::class.java) as Logger
         val appender = ListAppender<ILoggingEvent>().apply { start() }
@@ -212,6 +274,8 @@ class KetoCheckerTest {
             dsn: memory
             namespaces:
               location: file:///home/ory/namespaces.ts
+            limit:
+              max_read_depth: 10
             serve:
               read: { host: 0.0.0.0, port: 4466 }
               write: { host: 0.0.0.0, port: 4467 }

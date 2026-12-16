@@ -47,8 +47,11 @@ import kotlin.time.toDuration
  * first).
  *
  * Changing a researcher's email or state (which hands over the account, through recovery) also needs `USER_UPDATE`
- * on every project and organization the researcher holds a role in, and `Platform:radar` for a SYS_ADMIN (R34).
- * A participant may change only its own email (R41). Granting roles needs `ROLE_UPDATE` where each role is (R35).
+ * on every project and organization the researcher holds a role in, and `Platform:radar` for a SYS_ADMIN (R34);
+ * when its roles do not even include the path project, the role data is incomplete and the change is refused.
+ * A participant's needs `SUBJECT_UPDATE` on every project it is enrolled in (R49), except its own email change;
+ * it may change nothing else itself (R41). Services never change email or state. Granting roles needs
+ * `ROLE_UPDATE` where each role is (R35).
  *
  * Client-credentials callers ([GatewayIdentity.isService]) whose client id is in `serviceClients` skip Keto but may
  * use only the routes delegate-api calls (its `UserServiceImpl` and `ParticipantServiceImpl`), marked
@@ -183,7 +186,14 @@ class UserResource
         ) = run(context, asyncResponse) { identity ->
             val project = requireProject(identity, projectId, Permits.USER_UPDATE, internal = true)
             val current = userService.getUser(project, userId) ?: throw NotFoundException()
-            if (!identity.isService && updateRequest.movesAccount) requireEveryRoleScope(identity, current, Permits.USER_UPDATE)
+            if (updateRequest.movesAccount) {
+                // Services never move accounts: delegate-api forwards the user's own token for that (M-1).
+                if (identity.isService) throw ForbiddenException()
+                val scopes = roleScopes(current.kratosInfo, current.radarInfo)
+                // No role in the path project means the role data is incomplete: other projects may be missing too (M-2).
+                if (Namespaces.PROJECT to project !in scopes) throw ForbiddenException()
+                for ((namespace, obj) in scopes) keto.require(namespace, obj, Permits.USER_UPDATE, identity)
+            }
             userService.updateUser(project, current, updateRequest).toParticipant()
         }
 
@@ -201,6 +211,11 @@ class UserResource
             // Subject#SUBJECT_UPDATE includes the participant itself; it may change its email and nothing else.
             val isSelf = !identity.isService && identity.ketoSubjectId == login
             if (isSelf && (updateRequest.changesManagementPortal || updateRequest.state != null)) throw ForbiddenException()
+            if (updateRequest.movesAccount && !isSelf) {
+                if (identity.isService) throw ForbiddenException()
+                // Staff of every project the participant is enrolled in (R49).
+                requireEveryParticipantProject(identity, current.kratosInfo, current.radarInfo)
+            }
             userService.updateParticipant(project, current, updateRequest).toParticipant()
         }
 
@@ -263,13 +278,16 @@ class UserResource
             }
         }
 
-        /** [permit] on every project and organization [target] holds a role in, and on Platform for a global role. */
-        private suspend fun requireEveryRoleScope(
+        private suspend fun requireEveryParticipantProject(
             identity: GatewayIdentity,
-            target: CombinedUser,
-            permit: String,
+            kratos: KratosUser?,
+            radar: RadarUser?,
         ) {
-            for ((namespace, obj) in roleScopes(target.kratosInfo, target.radarInfo)) keto.require(namespace, obj, permit, identity)
+            for ((namespace, obj) in roleScopes(
+                kratos,
+                radar,
+                participantOnly = true,
+            )) keto.require(namespace, obj, Permits.SUBJECT_UPDATE, identity)
         }
 
         /** Recovery hands over the account: allowed to whoever may update the identity behind [email]. Unknown is a deny. */
@@ -282,9 +300,12 @@ class UserResource
             val login = target.metadataPublic?.mpLogin ?: throw ForbiddenException()
             if (target.schemaId == UserServiceImpl.PARTICIPANT_SCHEMA_ID) {
                 keto.require(Namespaces.SUBJECT, login, Permits.SUBJECT_UPDATE, identity)
+                requireEveryParticipantProject(identity, target, null)
             } else {
                 keto.require(Namespaces.USER, login, Permits.USER_UPDATE, identity)
-                for ((namespace, obj) in roleScopes(target, null)) keto.require(namespace, obj, Permits.USER_UPDATE, identity)
+                val scopes = roleScopes(target, null)
+                if (scopes.isEmpty()) throw ForbiddenException()
+                for ((namespace, obj) in scopes) keto.require(namespace, obj, Permits.USER_UPDATE, identity)
             }
         }
 
@@ -308,13 +329,26 @@ class UserResource
             )
 
         companion object {
+            /** Email (through recovery) or state hand over or lock the account. */
             private val UpdateUserRequest.movesAccount get() = email != null || traits != null || state != null
 
-            /** Where [kratos] (MP-written metadata_public) and [radar] say the user holds roles, as Keto objects. */
+            /**
+             * Where [kratos] (MP-written metadata_public) and [radar] say the user holds roles, as Keto objects.
+             * [participantOnly]: only the projects of active participant roles (former projects are read-only).
+             */
             fun roleScopes(
                 kratos: KratosUser?,
                 radar: RadarUser?,
+                participantOnly: Boolean = false,
             ): Set<Pair<String, String>> {
+                if (participantOnly) {
+                    val kratosProjects =
+                        kratos?.metadataPublic?.roles.orEmpty()
+                            .filter { it.substringAfterLast(':') == PARTICIPANT && ':' in it }
+                            .map { it.substringBeforeLast(':') }
+                    val radarProjects = radar?.roles.orEmpty().filter { it.authorityName == PARTICIPANT }.mapNotNull { it.projectName }
+                    return (kratosProjects + radarProjects).map { Namespaces.PROJECT to it }.toSet()
+                }
                 val platform = Namespaces.PLATFORM to Namespaces.PLATFORM_OBJECT
                 val scopes = mutableSetOf<Pair<String, String>>()
                 kratos?.metadataPublic?.let { metadata ->
@@ -342,5 +376,6 @@ class UserResource
 
             private const val SYS_ADMIN = "ROLE_SYS_ADMIN"
             private const val ORGANIZATION_ADMIN = "ROLE_ORGANIZATION_ADMIN"
+            private const val PARTICIPANT = "ROLE_PARTICIPANT"
         }
     }

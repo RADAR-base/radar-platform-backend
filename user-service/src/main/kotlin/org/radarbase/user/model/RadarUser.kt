@@ -3,18 +3,19 @@ package org.radarbase.user.model
 import kotlinx.serialization.Serializable
 
 @Serializable
+// MP's SubjectDTO, or its UserDTO, which has none of the subject fields (status, enrollment, sources...).
 data class RadarUser(
     val id: Long,
-    val externalLink: String?,
-    val externalId: String?,
-    val status: String,
-    val group: String?,
-    val dateOfBirth: String?,
-    val enrollmentDate: String,
-    val personName: String?,
-    val roles: List<RadarRole>,
-    val sources: List<RadarSource>,
-    val attributes: Map<String, String>,
+    val externalLink: String? = null,
+    val externalId: String? = null,
+    val status: String? = null,
+    val group: String? = null,
+    val dateOfBirth: String? = null,
+    val enrollmentDate: String? = null,
+    val personName: String? = null,
+    val roles: List<RadarRole> = emptyList(),
+    val sources: List<RadarSource> = emptyList(),
+    val attributes: Map<String, String> = emptyMap(),
     val login: String,
     val identity: String? = null,
     val project: RadarProject? = null,

@@ -95,9 +95,8 @@ class RadarClient
             }
 
         /**
-         * Create a researcher in MP's `POST {endpoints.users}` (default `/api/projects/{projectId}/users`), which MP
-         * creates the Kratos identity for. That endpoint is in the deployed MP fork only; upstream MP (and its
-         * feat/keto-authz branch) has `POST /api/users` instead.
+         * Create a researcher, which MP creates the Kratos identity for, at `POST {endpoints.createUser}`: upstream
+         * MP's `/api/users` by default, or the fork's `/api/projects/{projectId}/users` when configured (R48).
          *
          * @return MP's status and, on success only, its body.
          */
@@ -108,7 +107,12 @@ class RadarClient
             upstream(logger, "Management Portal", "create_user") {
                 val response =
                     client.post {
-                        url(usersUrl(projectId))
+                        url(
+                            "${config.managementPortal.baseUrl}${radarConfig.endpoints.createUser.replace(
+                                "{projectId}",
+                                projectId.encodeURLPathPart(),
+                            )}",
+                        )
                         bearer()
                         contentType(ContentType.Application.Json)
                         setBody(jsonBody)
