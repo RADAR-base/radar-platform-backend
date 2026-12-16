@@ -10,7 +10,6 @@ import org.radarbase.gatewayauth.GatewayAuthFilter
 import org.radarbase.gatewayauth.IdTokenVerifier
 import org.radarbase.gatewayauth.KetoChecker
 import org.radarbase.jersey.enhancer.JerseyResourceEnhancer
-import org.radarbase.jersey.filter.Filters
 import org.radarbase.jersey.service.AsyncCoroutineService
 import org.radarbase.jersey.service.HealthService.Metric
 import org.radarbase.jersey.service.ScopedAsyncCoroutineService
@@ -18,6 +17,8 @@ import org.radarbase.user.client.KratosClient
 import org.radarbase.user.client.KtorClientFactory
 import org.radarbase.user.client.RadarClient
 import org.radarbase.user.config.UserServiceConfig
+import org.radarbase.user.resource.IdOnlyExceptionMapper
+import org.radarbase.user.resource.IdOnlyRequestLogger
 import org.radarbase.user.service.ServiceTokenProvider
 import org.radarbase.user.service.UserHealthMetric
 import org.radarbase.user.service.UserService
@@ -34,9 +35,11 @@ class UserResourceEnhancer(
             "org.radarbase.user.resource",
         )
 
+    /** Not radar-jersey's response logger or exception mappers: they log request paths, which carry emails. */
     override val classes: Array<Class<*>> =
         arrayOf(
-            Filters.logResponse,
+            IdOnlyRequestLogger::class.java,
+            IdOnlyExceptionMapper::class.java,
         )
 
     override fun ResourceConfig.enhance() {

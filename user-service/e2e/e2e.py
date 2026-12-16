@@ -57,7 +57,8 @@ MP = {"projects": [{"id": 1, "projectName": "p1"}, {"id": 2, "projectName": "p2"
 def ru(login, pname, identity=None, i=1):
     return {"id": i, "externalLink": None, "externalId": None, "status": "ACTIVATED", "group": None, "dateOfBirth": None,
             "enrollmentDate": "2026-01-01T00:00:00Z", "personName": None, "roles": [], "sources": [], "attributes": {},
-            "login": login, "identity": identity, "project": None}
+            "login": login, "identity": identity, "project": next((p for p in MP["projects"] if p["projectName"] == pname), None)}
+def in_p(u, p): return p in (u["_p"] if isinstance(u["_p"], list) else [u["_p"]])
 class MPH(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _send(self, code, obj):
@@ -70,9 +71,10 @@ class MPH(BaseHTTPRequestHandler):
         if p == "/management/health": return self._send(200, {"status": "UP"})
         if p == "/api/projects": return self._send(200, MP["projects"])
         parts = p.strip("/").split("/")
-        if parts[:2] == ["api", "projects"] and len(parts) == 4 and parts[3] == "users": return self._send(200, [u for u in MP["users"].values() if u["_p"] == parts[2]] and [{k: v for k, v in u.items() if k != "_p"} for u in MP["users"].values() if u["_p"] == parts[2]])
+        if p == "/api/organizations": return self._send(200, [{"id": 5, "name": "org1"}])
+        if parts[:2] == ["api", "projects"] and len(parts) == 4 and parts[3] == "users": return self._send(200, [{k: v for k, v in u.items() if k != "_p"} for u in MP["users"].values() if in_p(u, parts[2])])
         if parts[:2] == ["api", "projects"] and len(parts) == 5 and parts[3] == "users":
-            u = MP["users"].get(parts[4]); return self._send(200, {k: v for k, v in u.items() if k != "_p"}) if u and u["_p"] == parts[2] else self._send(404, {})
+            u = MP["users"].get(parts[4]); return self._send(200, {k: v for k, v in u.items() if k != "_p"}) if u and in_p(u, parts[2]) else self._send(404, {})
         if parts[:2] == ["api", "projects"] and len(parts) == 4 and parts[3] == "subjects": return self._send(200, [{k: v for k, v in u.items() if k != "_p"} for u in MP["subjects"].values() if u["_p"] == parts[2]])
         if parts[:2] == ["api", "subjects"] and len(parts) == 3:
             u = MP["subjects"].get(parts[2]); return self._send(200, {k: v for k, v in u.items() if k != "_p"}) if u else self._send(404, {})
@@ -92,24 +94,32 @@ def tup(ns, obj, rel, subj):
 def seed():
     tup("Project", "p1", "admins", "alice"); tup("Project", "p2", "admins", "bob"); tup("Project", "p1", "analysts", "ana")
     tup("Platform", "radar", "sys_admins", "root")
-    for u, p in [("carol", "p1"), ("alice", "p1"), ("ana", "p1"), ("dave", "p2"), ("bob", "p2")]: tup("User", u, "projects", ("Project", p))
+    tup("Platform", "radar", "sys_admins", "sa")
+    for u, p in [("carol", "p1"), ("alice", "p1"), ("ana", "p1"), ("dave", "p2"), ("bob", "p2"), ("multi", "p1"), ("multi", "p2"), ("sa", "p1")]:
+        tup("User", u, "projects", ("Project", p))
     for s, p in [("p1-sub1", "p1"), ("p1-sub2", "p1"), ("p2-sub1", "p2")]:
         tup("Subject", s, "project", ("Project", p)); tup("Subject", s, "self", s)
 
-def mk_identity(schema, email, projects=None, login=None, admin_meta=True):
-    body = {"schema_id": schema, "traits": {"email": email, "projects": projects or []}, "state": "active"}
+def mk_identity(schema, email, projects=None, login=None, admin_meta=True, roles=None):
+    body = {"schema_id": schema, "traits": {"email": email, "projects": projects or [], "extra": {"kept": [1, "two"]}}, "state": "active"}
     if admin_meta: body["metadata_admin"] = {"seed": True}  # real Kratos omits an empty metadata_admin; see finding F-KRATOS-DECODE
-    if login: body["metadata_public"] = {"mp_login": login, "roles": [], "scope": [], "authorities": []}
+    # As MP writes it; sources and aud are not in user-service's model and must survive its writes (R36).
+    if login: body["metadata_public"] = {"mp_login": login, "roles": roles or [], "scope": [], "authorities": [], "sources": ["src-1"], "aud": ["res_x"]}
     s, t, _, _ = call("POST", f"{KRATOS}/admin/identities", body=body); assert s == 201, (s, t)
     return jl(t)["id"]
 
 ID = {}
 def seed_kratos():
-    for login, p in [("carol", "p1"), ("alice", "p1"), ("ana", "p1"), ("dave", "p2"), ("bob", "p2")]:
-        ID[login] = mk_identity("researcher", f"{login}@example.org", login=login)
-        MP["users"][login] = {**ru(login, p, ID[login], len(MP["users"]) + 1), "_p": p}
+    for login, p, roles in [("carol", "p1", ["p1:ROLE_PROJECT_ANALYST"]), ("alice", "p1", ["p1:ROLE_PROJECT_ADMIN"]), ("ana", "p1", ["p1:ROLE_PROJECT_ANALYST"]),
+                            ("dave", "p2", ["p2:ROLE_PROJECT_ANALYST"]), ("bob", "p2", ["p2:ROLE_PROJECT_ADMIN"]),
+                            ("multi", ["p1", "p2"], ["p1:ROLE_PROJECT_ANALYST", "p2:ROLE_PROJECT_ANALYST"]), ("sa", "p1", ["ROLE_SYS_ADMIN", "p1:ROLE_PROJECT_ADMIN"])]:
+        ID[login] = mk_identity("researcher", f"{login}@example.org", login=login, roles=roles)
+        MP["users"][login] = {**ru(login, None, ID[login], len(MP["users"]) + 1), "_p": p}
+    # MP joins nothing by email: an MP user whose login is dave's address is not dave (R39).
+    MP["users"]["dave@example.org"] = {**ru("dave@example.org", None, None, 50), "_p": "p1"}
     for s, p in [("p1-sub1", "p1"), ("p1-sub2", "p1"), ("p2-sub1", "p2")]:
-        ID[s] = mk_identity("subject", f"{s}@example.org", [{"id": p, "name": None, "userId": s}])
+        # MP links the identity (metadata_public.mp_login) when it creates the subject; version is the SEP UI's.
+        ID[s] = mk_identity("subject", f"{s}@example.org", [{"id": p, "name": None, "userId": s, "version": "3"}], login=s)
         MP["subjects"][s] = {**ru(s, p, ID[s], len(MP["subjects"]) + 1), "_p": p}
 
 def hydra_clients():
@@ -147,6 +157,8 @@ def api(tok, method, path, body=None, base=OATH, timeout=60):
     return call(method, f"{base}/user-service{path}", {"Authorization": f"Bearer {tok}"}, body, timeout=timeout)
 
 def kratos_get(i): return jl(call("GET", f"{KRATOS}/admin/identities/{i}")[1])
+# A JSON Patch: a PUT of schema_id/traits/state would erase metadata_public (mp_login), as user-service once did.
+def reactivate(i): call("PATCH", f"{KRATOS}/admin/identities/{i}", body=[{"op": "replace", "path": "/state", "value": "active"}])
 def nwrites(): return len(writes)
 
 # ---------------- scenarios ----------------
@@ -163,6 +175,7 @@ gateway: {{jwksUrl: "{H}:47122/.well-known/jwks.json", issuer: "http://oathkeepe
 keto: {{readUrl: "{KETO_R}"}}
 kratos: {{baseUrl: "{KRATOS}", timeoutSeconds: 5, maxRetries: 3, endpoints: {{identities: "/admin/identities", identity: "/admin/identities/{{id}}", health: "/admin/health/ready"}}}}
 managementPortal: {{baseUrl: "{H}:{MP_PORT}", timeoutSeconds: 5, maxRetries: 3}}
+serviceClients: [delegate-api]
 logging: {{level: INFO, file: "{SCRATCH}/user-service.log"}}
 """); cfg.close()
     proc = subprocess.Popen(["java", "-jar", JAR, f"{SCRATCH}/user-service.yaml"], stdout=open(f"{SCRATCH}/user-service.out", "w"), stderr=subprocess.STDOUT)
@@ -178,6 +191,9 @@ logging: {{level: INFO, file: "{SCRATCH}/user-service.log"}}
 
 def run():
     T = {n: user_token(n) for n in ["alice", "bob", "ana", "carol", "root", "p1-sub1", "p1-sub2", "p2-sub1"]}
+
+    # I9: the health metric is built by HK2 (it failed at boot before)
+    s, t, _, _ = call("GET", f"{US}/health"); check("I9 GET /health computes the user-service metric", s in (200, 503) and "kratos" in t, f"status={s} {t[:120]}")
     svc, rogue = client_token("delegate-api"), client_token("rogue-client")
 
     # S1 exploit closed
@@ -221,7 +237,13 @@ def run():
     s, *_ = api(T["alice"], "POST", "/recovery", {"email": "nobody@example.org"}); check("S3 recovery unknown email -> 403 (no probing)", s == 403, f"status={s}")
 
     # S4 participants
-    w0 = nwrites(); s, t, _, _ = api(T["p1-sub1"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"personName": "Me"}); check("S4 participant updates self -> 200", s == 200, f"status={s} {t[:160]}")
+    w0 = nwrites(); s, t, _, _ = api(T["p1-sub1"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"personName": "Me"})
+    check("S4 R41 participant changes own MP fields -> 403", s == 403 and nwrites() == w0, f"status={s} {t[:160]}")
+    s, t, _, _ = api(T["p1-sub1"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"studyGroup": "g", "status": "DEACTIVATED"})
+    check("S4 R41 participant changes own group/status -> 403", s == 403 and nwrites() == w0, f"status={s}")
+    s, t, _, _ = api(T["p1-sub1"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"email": "p1-sub1-new@example.org"}); em = kratos_get(ID["p1-sub1"])["traits"]["email"]
+    check("S4 R41 participant changes own email -> 200 (Kratos only)", s == 200 and em == "p1-sub1-new@example.org" and nwrites() == w0, f"status={s} email_changed={em != 'p1-sub1@example.org'}")
+    api(T["alice"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"email": "p1-sub1@example.org"})
     w0 = nwrites(); s, *_ = api(T["p1-sub1"], "PUT", f"/project/p1/participants/{ID['p1-sub2']}", {"personName": "x"}); check("S4 participant updates other participant (same project) -> 403", s == 403 and nwrites() == w0, f"status={s}")
     s, *_ = api(T["p1-sub1"], "PUT", f"/project/p2/participants/{ID['p2-sub1']}", {"personName": "x"}); check("S4 participant updates participant of p2 -> 403", s == 403 and nwrites() == w0, f"status={s}")
     s, *_ = api(T["p1-sub1"], "PUT", f"/project/p2/participants/{ID['p1-sub1']}", {"personName": "x"}); check("S4 participant own id under wrong project -> 404", s == 404 and nwrites() == w0, f"status={s}")
@@ -255,32 +277,83 @@ def run():
     s, *_ = api(T["alice"], "PUT", f"/project/p2/participants/{ID['p2-sub1']}", {"state": "inactive"}); st = kratos_get(ID["p2-sub1"])["state"]
     check("S5 p1 admin deactivates p2 participant -> 403, unchanged", s == 403 and st == "active", f"status={s} state={st}")
     s, t, _, _ = api(T["p1-sub1"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"state": "inactive"}); st = kratos_get(ID["p1-sub1"])["state"]
-    check("S5 participant deactivates ITSELF (concern 6: SUBJECT_UPDATE includes #self; MP parity)", s != 200, f"status={s} state={st}", gap=True)
-    call("PUT", f"{KRATOS}/admin/identities/{ID['p1-sub1']}", body={**{k: kratos_get(ID['p1-sub1'])[k] for k in ["schema_id", "traits"]}, "state": "active"})
+    check("S5 R41 participant deactivates ITSELF -> 403, Kratos still active", s == 403 and st == "active", f"status={s} state={st}")
+    reactivate(ID['p1-sub1'])
 
     # S8 real-Kratos decode: identity without metadata_admin (what Kratos returns for most identities)
     nm = mk_identity("subject", "nometa@example.org", [{"id": "p1", "name": None, "userId": "p1-nometa"}], admin_meta=False)
     tup("Subject", "p1-nometa", "project", ("Project", "p1")); tup("Subject", "p1-nometa", "self", "p1-nometa")
     MP["subjects"]["p1-nometa"] = {**ru("p1-nometa", "p1", nm, 99), "_p": "p1"}
+    call("PATCH", f"{KRATOS}/admin/identities/{nm}", body=[{"op": "add", "path": "/metadata_public", "value": {"mp_login": "p1-nometa"}}])
     raw = kratos_get(nm); s, t, _, _ = api(T["alice"], "PUT", f"/project/p1/participants/{nm}", {"personName": "x"})
     check("S8 real Kratos identity created without metadata_admin is readable (PUT participant -> 200)", s == 200, f"status={s} metadata_admin_key_in_GET={'metadata_admin' in raw}")
 
     # S7 findings (pre-ruling gaps)
     w0 = nwrites()
-    s, t, _, _ = api(rogue, "GET", "/project/p1/users"); check("S7a R32 arbitrary client-credentials client GET p1 users should be 403", s == 403, f"status={s}", gap=True)
-    s, t, _, _ = api(rogue, "PUT", f"/project/p2/user/{ID['dave']}", {"personName": "Rogue wrote this"}); check("S7a R32 arbitrary client PUT p2 user should be 403", s == 403, f"status={s}", gap=True)
+    s, t, _, _ = api(rogue, "GET", "/project/p1/users"); check("S7a R32 arbitrary client-credentials client GET p1 users -> 403", s == 403, f"status={s}")
+    s, t, _, _ = api(rogue, "PUT", f"/project/p2/user/{ID['dave']}", {"personName": "Rogue wrote this"}); check("S7a R32 arbitrary client PUT p2 user -> 403", s == 403, f"status={s}")
     s, t, _, _ = api(rogue, "PUT", f"/project/p2/participants/{ID['p2-sub1']}", {"state": "inactive"}); st = kratos_get(ID["p2-sub1"])["state"]
-    check("S7a R32 arbitrary client deactivates p2 participant should be 403", s == 403, f"status={s} kratos_state={st}", gap=True)
-    call("PUT", f"{KRATOS}/admin/identities/{ID['p2-sub1']}", body={**{k: kratos_get(ID['p2-sub1'])[k] for k in ["schema_id", "traits"]}, "state": "active"})
+    check("S7a R32 arbitrary client deactivates p2 participant -> 403", s == 403, f"status={s} kratos_state={st}")
+    reactivate(ID['p2-sub1'])
     s, *_ = api(rogue, "GET", f"/project/p1/user/{ID['carol']}"); check("S7a arbitrary client on non-internal route -> 403", s == 403, f"status={s}")
     s, *_ = api(svc, "GET", "/project/p1/users"); check("S7a delegate-api client on internal route (control) -> 200", s == 200, f"status={s}")
     for m, p in [("GET", "/project/p1/users"), ("PUT", f"/project/p1/user/{ID['carol']}")]:
-        s, t, _, _ = api(T["root"], m, p, {"personName": "sa"} if m == "PUT" else None); check(f"S7b R31 SYS_ADMIN {m} {p.split('/')[3]} on p1 should be 200", s == 200, f"status={s}", gap=True)
-    s, *_ = api(T["root"], "GET", "/project/p2/participants"); check("S7b R31 SYS_ADMIN GET p2 participants should be 200", s == 200, f"status={s}", gap=True)
+        s, t, _, _ = api(T["root"], m, p, {"personName": "sa"} if m == "PUT" else None); check(f"S7b R31 SYS_ADMIN {m} {p.split('/')[3]} on p1 -> 200", s == 200, f"status={s}")
+    s, *_ = api(T["root"], "GET", "/project/p2/participants"); check("S7b R31 SYS_ADMIN GET p2 participants -> 200", s == 200, f"status={s}")
     w0 = nwrites()
     role_body = {"login": "newuser", "email": "newuser@example.org", "authorities": ["ROLE_SYS_ADMIN"], "roles": [{"name": "ROLE_PROJECT_ADMIN:p2"}, {"name": "ROLE_SYS_ADMIN"}]}
     s, t, _, _ = api(T["alice"], "POST", "/project/p1/users", role_body); fwd = writes[-1][2] if nwrites() > w0 else ""
-    check("S7c R33 p1 admin POST user with SYS_ADMIN authority + p2 role should be refused (4xx)", 400 <= s < 500 and nwrites() == w0, f"status={s} forwarded_to_MP={'authorities' in fwd and 'ROLE_SYS_ADMIN' in fwd}", gap=True)
+    check("S7c R35 POST user with login/authorities/bare roles -> 400, nothing sent to MP", s == 400 and nwrites() == w0, f"status={s}")
+    for n, role in [("p2 project role", {"projectName": "p2", "authorityName": "ROLE_PROJECT_ADMIN"}), ("SYS_ADMIN", {"authorityName": "ROLE_SYS_ADMIN"}),
+                    ("org role", {"organizationName": "org1", "authorityName": "ROLE_ORGANIZATION_ADMIN"})]:
+        s, *_ = api(T["alice"], "POST", "/project/p1/users", {"email": "newuser@example.org", "roles": [role]})
+        check(f"S7c R35 p1 admin grants {n} -> 403, nothing sent to MP", s == 403 and nwrites() == w0, f"status={s}")
+    s, t, _, _ = api(T["alice"], "POST", "/project/p1/users", {"email": "newuser@example.org", "firstName": "N", "roles": [{"projectName": "p1", "authorityName": "ROLE_PROJECT_ANALYST"}]})
+    fwd = jl(writes[-1][2]) if nwrites() > w0 else {}
+    check("S7c R35 p1 admin creates p1 analyst -> 201, MP gets a generated login and checked fields only",
+          s == 201 and set(fwd) == {"login", "firstName", "lastName", "email", "langKey", "roles"} and fwd["login"] != "newuser" and fwd["roles"][0].get("projectId") == 1,
+          f"status={s} fields={sorted(fwd)}")
+    s, *_ = api(T["root"], "POST", "/project/p1/users", {"email": "newadmin@example.org", "roles": [{"authorityName": "ROLE_SYS_ADMIN"}]})
+    check("S7c R35 SYS_ADMIN grants SYS_ADMIN -> 201", s == 201, f"status={s}")
+
+    # I1/R34: email or state of a researcher with roles beyond the caller's
+    before = kratos_get(ID["multi"]); w0 = nwrites()
+    s, *_ = api(T["alice"], "PUT", f"/project/p1/user/{ID['multi']}", {"email": "taken-over@example.org"}); check("I1 p1 admin changes email of p1+p2 researcher -> 403", s == 403, f"status={s}")
+    s, *_ = api(T["alice"], "PUT", f"/project/p1/user/{ID['multi']}", {"state": "inactive"}); check("I1 p1 admin deactivates p1+p2 researcher -> 403", s == 403, f"status={s}")
+    s, *_ = api(T["alice"], "POST", "/recovery", {"email": "multi@example.org"}); check("I1 p1 admin recovery for p1+p2 researcher -> 403", s == 403, f"status={s}")
+    s, *_ = api(T["alice"], "PUT", f"/project/p1/user/{ID['sa']}", {"email": "taken-over@example.org"}); check("I1 p1 admin changes email of a SYS_ADMIN in p1 -> 403", s == 403, f"status={s}")
+    check("I1 ... Kratos unchanged, no MP write", kratos_get(ID["multi"]) == before and nwrites() == w0, "")
+    s, *_ = api(T["root"], "PUT", f"/project/p1/user/{ID['multi']}", {"state": "inactive"}); st = kratos_get(ID["multi"])["state"]
+    check("I1 SYS_ADMIN deactivates p1+p2 researcher -> 200", s == 200 and st == "inactive", f"status={s} state={st}")
+    api(T["root"], "PUT", f"/project/p1/user/{ID['multi']}", {"state": "active"})
+
+    # I3/R36: JSON Patch of email/state only; everything else on the identity survives byte-for-byte
+    def kept(i):
+        k = kratos_get(i)
+        return json.dumps({"metadata_public": k.get("metadata_public"), "metadata_admin": k.get("metadata_admin"), "schema_id": k["schema_id"],
+                           "traits": {a: b for a, b in k["traits"].items() if a != "email"}}, sort_keys=True)
+    for who, path, body in [("carol", f"/project/p1/user/{ID['carol']}", {"email": "carol2@example.org", "personName": "C"}),
+                            ("carol", f"/project/p1/user/{ID['carol']}", {"state": "inactive"}),
+                            ("p1-sub2", f"/project/p1/participants/{ID['p1-sub2']}", {"email": "p1-sub2-new@example.org", "studyGroup": "g"}),
+                            ("p1-sub2", f"/project/p1/participants/{ID['p1-sub2']}", {"state": "inactive"})]:
+        k0 = kept(ID[who]); s, *_ = api(T["alice"], "PUT", path, body); k1 = kept(ID[who])
+        check(f"I3 {who} {sorted(body)} -> 200, metadata_public (sources, aud), metadata_admin, traits.projects[].version and unknown traits unchanged",
+              s == 200 and k0 == k1, f"status={s} same={k0 == k1}")
+    for who, path, body in [("carol", f"/project/p1/user/{ID['carol']}", {"email": "carol@example.org", "state": "active"}),
+                            ("p1-sub2", f"/project/p1/participants/{ID['p1-sub2']}", {"email": "p1-sub2@example.org", "state": "active"})]:
+        api(T["alice"], "PUT", path, body)
+
+    # I5/R39, R41: lists join by identity id or mp_login; no other project's traits, no metadata_admin
+    s, t, _, _ = api(T["alice"], "GET", "/project/p1/users"); rows = jl(t) or []
+    fake = [r for r in rows if (r.get("radarInfo") or {}).get("login") == "dave@example.org"]
+    check("I5 MP user whose login is dave's address does not get dave's identity", s == 200 and fake and not fake[0].get("kratosInfo"), f"status={s} leaked={bool(fake and fake[0].get('kratosInfo'))}")
+    check("R41 user list has no p2 roles, no metadata_admin", "p2:ROLE" not in t and '"seed"' not in t, "")
+    s, t, _, _ = api(T["alice"], "GET", f"/project/p1/participants/{ID['p1-sub1']}"); check("R41 participant GET has no metadata_admin", s == 200 and '"seed"' not in t, f"status={s}")
+
+    # I7/R37: the participant's login is MP's metadata_public.mp_login; traits are the participant's to edit
+    imp = mk_identity("subject", "imposter@example.org", [{"id": "p1", "name": None, "userId": "p1-sub1"}], login="nobody-sub")
+    s, *_ = api(T["alice"], "GET", f"/project/p1/participants/{imp}"); check("I7 identity whose traits claim p1-sub1 is not p1-sub1 (-> 403)", s == 403, f"status={s}")
+    s, *_ = api(T["p1-sub1"], "GET", f"/project/p1/participants/{imp}"); check("I7 ... and p1-sub1 cannot read it as itself (-> 403)", s == 403, f"status={s}")
 
     # S6 outages
     def timed(label, fn, expect, gapflag=False):
@@ -295,15 +368,23 @@ def run():
     compose("start", "keto"); wait_for("keto", lambda: call("GET", f"{KETO_R}/health/ready")[0] == 200); seed()
     timed("S6 Keto back -> 200", put_user, 200)
     w0 = nwrites(); compose("pause", "kratos")
-    timed("S6 Kratos hang (paused) PUT user -> 503", put_user, 503); check("S6 ... no MP write during Kratos hang", nwrites() == w0, f"mp_writes={nwrites() - w0}", gap=True)
-    timed("S6 Kratos hang GET users -> 503", lambda: api(T["alice"], "GET", "/project/p1/users"), 503, gapflag=True)
+    timed("S6 Kratos hang (paused) PUT user -> 503", put_user, 503); check("S6 ... no MP write during Kratos hang", nwrites() == w0, f"mp_writes={nwrites() - w0}")
+    timed("S6 Kratos hang GET users -> 503", lambda: api(T["alice"], "GET", "/project/p1/users"), 503)
     timed("S6 Kratos hang participant PUT -> 503", lambda: api(T["alice"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"personName": "x"}), 503)
     compose("unpause", "kratos")
     w0 = nwrites(); compose("stop", "kratos")
-    timed("S6 Kratos down PUT user -> 503", put_user, 503); check("S6 ... no MP write while Kratos down", nwrites() == w0, f"mp_writes={nwrites() - w0}", gap=True)
+    timed("S6 Kratos down PUT user -> 503", put_user, 503); check("S6 ... no MP write while Kratos down", nwrites() == w0, f"mp_writes={nwrites() - w0}")
     timed("S6 Kratos down participant PUT -> 503", lambda: api(T["alice"], "PUT", f"/project/p1/participants/{ID['p1-sub1']}", {"personName": "x"}), 503)
-    timed("S6 Kratos down GET users -> 503", lambda: api(T["alice"], "GET", "/project/p1/users"), 503, gapflag=True)
+    timed("S6 Kratos down GET users -> 503", lambda: api(T["alice"], "GET", "/project/p1/users"), 503)
     timed("S6 Kratos down recovery -> 503", lambda: api(T["alice"], "POST", "/recovery", {"email": "carol@example.org"}), 503)
+    compose("start", "kratos")
+
+    # I6/R40: the email route, errors and outages above wrote no address to the service's logs
+    for f in ["user-service.log", "user-service.out"]:
+        try: txt = open(f"{SCRATCH}/{f}", errors="replace").read()
+        except FileNotFoundError: txt = ""
+        hits = [l for l in txt.splitlines() if "@example.org" in l]
+        check(f"I6 {f} has no email addresses", not hits, f"lines={len(txt.splitlines())} hits={len(hits)} {hits[:1]}")
 
 if __name__ == "__main__":
     try: main()

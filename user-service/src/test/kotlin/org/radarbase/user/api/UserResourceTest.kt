@@ -12,6 +12,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.radarbase.gatewayauth.TestJwks
 import org.radarbase.user.service.CombinedUser
 import org.radarbase.user.service.UserService
 
@@ -69,7 +70,7 @@ class UserResourceTest {
 
     @Test
     fun `test getUsers returns OK with users list`() {
-        coEvery { userService.getUsers(projectId, authToken) } returns listOf(combinedUser("user1", "user1@test.com"))
+        coEvery { userService.getUsers(projectId) } returns listOf(combinedUser("user1", "user1@test.com"))
 
         val response = get("project/$projectId/users")
 
@@ -79,7 +80,7 @@ class UserResourceTest {
 
     @Test
     fun `test getUser returns OK with user details`() {
-        coEvery { userService.getUser(projectId, "user1", authToken) } returns combinedUser("user1", "user1@test.com")
+        coEvery { userService.getUser(projectId, "user1") } returns combinedUser("user1", "user1@test.com")
 
         val response = get("project/$projectId/user/user1")
 
@@ -89,7 +90,7 @@ class UserResourceTest {
 
     @Test
     fun `test getUser returns NOT_FOUND when user doesn't exist`() {
-        coEvery { userService.getUser(projectId, "non-existent", authToken) } returns null
+        coEvery { userService.getUser(projectId, "non-existent") } returns null
 
         assertEquals(Response.Status.NOT_FOUND.statusCode, get("project/$projectId/user/non-existent").status)
     }
@@ -97,7 +98,7 @@ class UserResourceTest {
     @Test
     fun `test getUserByEmail returns OK with user details`() {
         val email = "user1@test.com"
-        coEvery { userService.getUserByEmail(projectId, email, authToken) } returns combinedUser("user1", email)
+        coEvery { userService.getUserByEmail(projectId, email) } returns combinedUser("user1", email)
 
         val response = get("project/$projectId/user/email/$email")
 
@@ -107,7 +108,7 @@ class UserResourceTest {
 
     @Test
     fun `test getParticipants returns OK with participants list`() {
-        coEvery { userService.getParticipants(projectId, authToken) } returns
+        coEvery { userService.getParticipants(projectId) } returns
             listOf(combinedUser("participant1", "participant1@test.com"))
 
         val response = get("project/$projectId/participants")
@@ -118,8 +119,8 @@ class UserResourceTest {
 
     @Test
     fun `test getParticipant returns OK with participant details`() {
-        coEvery { userService.getParticipantLogin(projectId, "participant1") } returns "sub-1"
-        coEvery { userService.getParticipant(projectId, "participant1", authToken) } returns
+        coEvery { userService.getParticipantLogin("participant1") } returns "sub-1"
+        coEvery { userService.getParticipant(projectId, "participant1") } returns
             combinedUser("participant1", "participant1@test.com")
 
         val response = get("project/$projectId/participants/participant1")
@@ -130,7 +131,7 @@ class UserResourceTest {
 
     @Test
     fun `test getParticipant returns NOT_FOUND when participant doesn't exist`() {
-        coEvery { userService.getParticipantLogin(projectId, "non-existent") } returns null
+        coEvery { userService.getParticipantLogin("non-existent") } returns null
 
         assertEquals(Response.Status.NOT_FOUND.statusCode, get("project/$projectId/participants/non-existent").status)
     }

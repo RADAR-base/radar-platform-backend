@@ -17,6 +17,8 @@ import org.radarbase.user.client.KratosClient
 import org.radarbase.user.client.KtorClientFactory
 import org.radarbase.user.client.RadarClient
 import org.radarbase.user.config.UserServiceConfig
+import org.radarbase.user.resource.IdOnlyExceptionMapper
+import org.radarbase.user.resource.IdOnlyRequestLogger
 import org.radarbase.user.service.UserHealthMetric
 import org.radarbase.user.service.UserService
 import org.radarbase.user.service.UserServiceImpl
@@ -45,7 +47,10 @@ class UserResourceEnhancerTest {
 
     @Test
     fun `test classes contain expected values`() {
-        assertTrue(enhancer.classes.contains(Filters.logResponse))
+        // radar-jersey's response logger and exception mappers log request paths, which carry emails (R40).
+        assertFalse(enhancer.classes.contains(Filters.logResponse))
+        assertTrue(enhancer.classes.contains(IdOnlyRequestLogger::class.java))
+        assertTrue(enhancer.classes.contains(IdOnlyExceptionMapper::class.java))
     }
 
     @Test

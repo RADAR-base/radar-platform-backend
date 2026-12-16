@@ -14,7 +14,17 @@ data class UserServiceConfig(
     val logging: LoggingConfig = LoggingConfig(),
     val gateway: GatewayConfig = GatewayConfig(),
     val keto: KetoConfig = KetoConfig(),
+    /**
+     * Hydra client ids allowed to call the internal routes as a service (client-credentials tokens).
+     * Empty: no service may call. Overridden by `USER_SERVICE_SERVICE_CLIENTS` (comma-separated).
+     */
+    val serviceClients: List<String> = listOf("delegate-api"),
 ) {
+    fun withEnv(env: Map<String, String> = System.getenv()): UserServiceConfig =
+        env["USER_SERVICE_SERVICE_CLIENTS"]
+            ?.let { value -> copy(serviceClients = value.split(',').map { it.trim() }.filter { it.isNotEmpty() }) }
+            ?: this
+
     val resourceConfig: Class<out EnhancerFactory> = UserJwtEnhancerFactory::class.java
 
     fun validate() {
@@ -46,7 +56,7 @@ data class UserServiceConfig(
     )
 
     class RequestTimeout(
-        val seconds: Long = 5000,
+        val seconds: Long = 60,
     )
 
     data class KratosConfig(

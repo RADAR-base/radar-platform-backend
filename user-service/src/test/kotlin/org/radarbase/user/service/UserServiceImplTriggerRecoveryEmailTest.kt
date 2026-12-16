@@ -20,7 +20,7 @@ class UserServiceImplTriggerRecoveryEmailTest {
         runBlocking {
             coEvery { kratosClient.triggerRecoveryEmail("a@b.com", "link") } returns true
 
-            val ok = userService.triggerRecoveryEmail(TriggerRecoveryEmailRequest(email = "a@b.com"), "Bearer token")
+            val ok = userService.triggerRecoveryEmail(TriggerRecoveryEmailRequest(email = "a@b.com"))
 
             assertTrue(ok)
             coVerify(exactly = 1) { kratosClient.triggerRecoveryEmail("a@b.com", "link") }

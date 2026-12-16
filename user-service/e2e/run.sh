@@ -4,7 +4,9 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 export SCRATCH="${1:-$(mktemp -d)}/kauth-t12"; mkdir -p "$SCRATCH"
-cp "$here"/{compose.yml,keto.yml,kratos.yml,identity.schema.json,oathkeeper.yml,rules.yml,radar.opl.ts,e2e.py} "$SCRATCH"/
+cp "$here"/{compose.yml,keto.yml,kratos.yml,identity.schema.json,oathkeeper.yml,rules.yml,e2e.py} "$SCRATCH"/
+# The RADAR OPL shared by all tests (a copy of ManagementPortal radar-auth/src/main/resources/keto/radar.opl.ts).
+cp "$here/../../gateway-auth/src/testFixtures/resources/keto/radar.opl.ts" "$SCRATCH"/
 export COMPOSE_FILE="$SCRATCH/compose.yml"
 export KEYS_DIR="$SCRATCH/keys"; mkdir -p "$KEYS_DIR"
 docker run --rm oryd/oathkeeper:v26.2.0 credentials generate --alg RS256 > "$KEYS_DIR/mutator.jwks.json"

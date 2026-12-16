@@ -6,7 +6,6 @@ import io.mockk.mockk
 import io.mockk.slot
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Test
 import org.radarbase.user.client.KratosClient
 import org.radarbase.user.client.RadarClient
@@ -42,8 +41,6 @@ class UserServiceImplCreateParticipantTest {
                     stateChangedAt = null,
                     // Kratos echoes the traits it was given, projects included.
                     traits = KratosTraits(email = request.email, projects = listOf(KratosProject(projectId, null, request.projectUserId))),
-                    verifiableAddresses = emptyList(),
-                    recoveryAddresses = emptyList(),
                     metadataPublic = null,
                     metadataAdmin = null,
                     createdAt = "2024-01-01T00:00:00Z",
@@ -56,10 +53,9 @@ class UserServiceImplCreateParticipantTest {
             coEvery { radarClient.callKratosSubjectsWebhook(any()) } returns true
             coEvery { radarClient.getParticipant(projectId, request.projectUserId) } returns null
 
-            val result = userService.createParticipant(projectId, request, "Bearer token")
+            val result = userService.createParticipant(projectId, request)
 
-            assertNotNull(result)
-            assertEquals(createdIdentity.id, result!!.id)
+            assertEquals(createdIdentity.id, result.id)
             assertEquals(projectId, result.projectId)
             assertEquals(request.email, result.email)
 

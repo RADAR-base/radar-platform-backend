@@ -15,7 +15,6 @@ import jakarta.ws.rs.container.AsyncResponse
 import jakarta.ws.rs.container.ContainerRequestContext
 import jakarta.ws.rs.container.Suspended
 import jakarta.ws.rs.core.Context
-import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import org.radarbase.gatewayauth.GatewayAuthFilter
@@ -26,14 +25,17 @@ import org.radarbase.gatewayauth.Permits
 import org.radarbase.jersey.service.AsyncCoroutineService
 import org.radarbase.user.config.UserServiceConfig
 import org.radarbase.user.model.CreateParticipantRequest
+import org.radarbase.user.model.KratosUser
+import org.radarbase.user.model.NewRole
+import org.radarbase.user.model.NewUser
 import org.radarbase.user.model.Participant
+import org.radarbase.user.model.RadarUser
 import org.radarbase.user.model.TriggerRecoveryEmailRequest
 import org.radarbase.user.model.UpdateUserRequest
-import org.radarbase.user.model.UserDTO
 import org.radarbase.user.service.CombinedUser
 import org.radarbase.user.service.UserService
 import org.radarbase.user.service.UserServiceImpl
-import org.slf4j.LoggerFactory
+import org.radarbase.user.service.changesManagementPortal
 import kotlin.time.DurationUnit.SECONDS
 import kotlin.time.toDuration
 
@@ -41,12 +43,18 @@ import kotlin.time.toDuration
  * Every route needs the caller's Oathkeeper id_token ([GatewayAuthFilter]) and a Keto permit: `USER_*` on
  * `Project:{name}` for researcher routes, `SUBJECT_*` on `Subject:{login}` for a single participant and on
  * `Project:{name}` for participant lists. A numeric `projectId` is MP's project id and is resolved to the name,
- * which is then used for every downstream call.
+ * which is then used for every downstream call. SYS_ADMINs pass every check ([KetoChecker] asks `Platform:radar`
+ * first).
  *
- * Client-credentials callers ([GatewayIdentity.isService]) skip Keto but may use only the routes delegate-api
- * calls (its `UserServiceImpl` and `ParticipantServiceImpl`), marked `internal = true` below:
- * `GET`/`POST project/{projectId}/users`, `PUT project/{projectId}/user/{userId}`,
+ * Changing a researcher's email or state (which hands over the account, through recovery) also needs `USER_UPDATE`
+ * on every project and organization the researcher holds a role in, and `Platform:radar` for a SYS_ADMIN (R34).
+ * A participant may change only its own email (R41). Granting roles needs `ROLE_UPDATE` where each role is (R35).
+ *
+ * Client-credentials callers ([GatewayIdentity.isService]) whose client id is in `serviceClients` skip Keto but may
+ * use only the routes delegate-api calls (its `UserServiceImpl` and `ParticipantServiceImpl`), marked
+ * `internal = true` below: `GET`/`POST project/{projectId}/users`, `PUT project/{projectId}/user/{userId}`,
  * `GET`/`POST project/{projectId}/participants`, `GET`/`PUT project/{projectId}/participants/{participantId}`.
+ * Any other client is a 403 (R32).
  */
 @Path("/user-service")
 @Produces(MediaType.APPLICATION_JSON)
@@ -58,9 +66,8 @@ class UserResource
         private val userService: UserService,
         private val asyncCoroutineService: AsyncCoroutineService,
         private val keto: KetoChecker,
-        config: UserServiceConfig,
+        private val config: UserServiceConfig,
     ) {
-        private val logger = LoggerFactory.getLogger(UserResource::class.java)
         private val timeout =
             config.server.requestTimeout.seconds
                 .toDuration(SECONDS)
@@ -69,69 +76,26 @@ class UserResource
         @Path("/project/{projectId}/users")
         fun getUsers(
             @PathParam("projectId") projectId: String,
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    val project = requireProject(identity, projectId, Permits.USER_READ, internal = true)
-                    userService
-                        .getUsers(project, headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!)
-                        .map { it.toParticipant() }
-                }
-            } catch (e: Exception) {
-                logger.error("Error fetching users for project $projectId", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error fetching users: ${e.message}")
-                        .build(),
-                )
-            }
+        ) = run(context, asyncResponse) { identity ->
+            val project = requireProject(identity, projectId, Permits.USER_READ, internal = true)
+            userService.getUsers(project).map { it.toParticipant() }
         }
 
         @POST
         @Path("/project/{projectId}/users")
         fun createUser(
             @PathParam("projectId") projectId: String,
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
-            request: UserDTO,
+            body: String,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    val project = requireProject(identity, projectId, Permits.USER_CREATE, internal = true)
-                    val mpResponse =
-                        userService.createUser(
-                            project,
-                            request,
-                            headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!,
-                        )
-                    Response
-                        .status(mpResponse.status)
-                        .entity(mpResponse.body)
-                        .build()
-                }
-            } catch (e: IllegalArgumentException) {
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.BAD_REQUEST)
-                        .entity(e.message ?: "Invalid request")
-                        .build(),
-                )
-            } catch (e: Exception) {
-                logger.error("Error creating user for project $projectId", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error creating user: ${e.message}")
-                        .build(),
-                )
-            }
+        ) = run(context, asyncResponse) { identity ->
+            val project = requireProject(identity, projectId, Permits.USER_CREATE, internal = true)
+            val user = NewUser.parse(body)
+            user.roles.forEach { requireRoleGrant(identity, it) }
+            val response = userService.createUser(project, user)
+            Response.status(response.status).type(MediaType.APPLICATION_JSON).entity(response.body).build()
         }
 
         @GET
@@ -139,36 +103,11 @@ class UserResource
         fun getUser(
             @PathParam("projectId") projectId: String,
             @PathParam("userId") userId: String,
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    val project = requireProject(identity, projectId, Permits.USER_READ, internal = false)
-                    val user =
-                        userService
-                            .getUser(project, userId, headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!)
-                            ?.toParticipant()
-                    if (user == null) {
-                        Response
-                            .status(Response.Status.NOT_FOUND)
-                            .entity("User $userId not found")
-                            .build()
-                    } else {
-                        Response.ok(user).build()
-                    }
-                }
-            } catch (e: Exception) {
-                logger.error("Error fetching user $userId for project $projectId", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error fetching user: ${e.message}")
-                        .build(),
-                )
-            }
+        ) = run(context, asyncResponse) { identity ->
+            val project = requireProject(identity, projectId, Permits.USER_READ, internal = false)
+            userService.getUser(project, userId)?.toParticipant() ?: throw NotFoundException()
         }
 
         @GET
@@ -176,74 +115,25 @@ class UserResource
         fun getUserByEmail(
             @PathParam("projectId") projectId: String,
             @PathParam("email") email: String,
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    val project = requireProject(identity, projectId, Permits.USER_READ, internal = false)
-                    val user =
-                        userService.getUserByEmail(
-                            project,
-                            email,
-                            headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!,
-                        )
-                    if (user == null) {
-                        Response
-                            .status(Response.Status.NOT_FOUND)
-                            .entity("User with email $email not found")
-                            .build()
-                    } else {
-                        Response.ok(user).build()
-                    }
-                }
-            } catch (e: Exception) {
-                logger.error("Error fetching user by email for project $projectId", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error fetching user: ${e.message}")
-                        .build(),
-                )
-            }
+        ) = run(context, asyncResponse) { identity ->
+            val project = requireProject(identity, projectId, Permits.USER_READ, internal = false)
+            userService.getUserByEmail(project, email)?.toParticipant() ?: throw NotFoundException()
         }
 
         @POST
         @Path("/recovery")
         fun triggerRecoveryEmail(
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
             request: TriggerRecoveryEmailRequest,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    requireRecoveryAllowed(identity, request.email)
-                    val ok =
-                        userService.triggerRecoveryEmail(
-                            request,
-                            headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!,
-                        )
-                    if (ok) {
-                        Response.accepted(mapOf("status" to "sent")).build()
-                    } else {
-                        Response
-                            .status(Response.Status.BAD_GATEWAY)
-                            .entity("Failed to trigger recovery email")
-                            .build()
-                    }
-                }
-            } catch (e: Exception) {
-                logger.error("Error triggering recovery email", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error triggering recovery email: ${e.message}")
-                        .build(),
-                )
+        ) = run(context, asyncResponse) { identity ->
+            requireRecoveryAllowed(identity, request.email)
+            if (userService.triggerRecoveryEmail(request)) {
+                Response.accepted(mapOf("status" to "sent")).build()
+            } else {
+                Response.status(Response.Status.BAD_GATEWAY).entity(mapOf("error" to "recovery_failed")).build()
             }
         }
 
@@ -251,66 +141,23 @@ class UserResource
         @Path("/project/{projectId}/participants")
         fun getParticipants(
             @PathParam("projectId") projectId: String,
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    val project = requireProject(identity, projectId, Permits.SUBJECT_READ, internal = true)
-                    userService
-                        .getParticipants(project, headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!)
-                        .map { it.toParticipant() }
-                }
-            } catch (e: Exception) {
-                logger.error("Error fetching participants for project $projectId", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error fetching participants: ${e.message}")
-                        .build(),
-                )
-            }
+        ) = run(context, asyncResponse) { identity ->
+            val project = requireProject(identity, projectId, Permits.SUBJECT_READ, internal = true)
+            userService.getParticipants(project).map { it.toParticipant() }
         }
 
         @POST
         @Path("/project/{projectId}/participants")
         fun createParticipant(
             @PathParam("projectId") projectId: String,
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
             request: CreateParticipantRequest,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    val project = requireProject(identity, projectId, Permits.SUBJECT_CREATE, internal = true)
-                    val created =
-                        userService.createParticipant(
-                            project,
-                            request,
-                            headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!,
-                        )
-                    if (created == null) {
-                        Response
-                            .status(Response.Status.INTERNAL_SERVER_ERROR)
-                            .entity("Failed to create participant")
-                            .build()
-                    } else {
-                        Response.ok(created.toParticipant()).build()
-                    }
-                }
-            } catch (e: Exception) {
-                logger.error("Error creating participant for project $projectId", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error creating participant: ${e.message}")
-                        .build(),
-                )
-            }
+        ) = run(context, asyncResponse) { identity ->
+            val project = requireProject(identity, projectId, Permits.SUBJECT_CREATE, internal = true)
+            userService.createParticipant(project, request).toParticipant()
         }
 
         @GET
@@ -318,39 +165,11 @@ class UserResource
         fun getParticipant(
             @PathParam("projectId") projectId: String,
             @PathParam("participantId") participantId: String,
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    val project = requireSubject(identity, projectId, participantId, Permits.SUBJECT_READ)
-                    val participant =
-                        userService
-                            .getParticipant(
-                                project,
-                                participantId,
-                                headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!,
-                            )?.toParticipant()
-                    if (participant == null) {
-                        Response
-                            .status(Response.Status.NOT_FOUND)
-                            .entity("Participant $participantId not found")
-                            .build()
-                    } else {
-                        Response.ok(participant).build()
-                    }
-                }
-            } catch (e: Exception) {
-                logger.error("Error fetching participant $participantId for project $projectId", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error fetching participant: ${e.message}")
-                        .build(),
-                )
-            }
+        ) = run(context, asyncResponse) { identity ->
+            val (project, _) = requireSubject(identity, projectId, participantId, Permits.SUBJECT_READ)
+            userService.getParticipant(project, participantId)?.toParticipant() ?: throw NotFoundException()
         }
 
         @PUT
@@ -358,40 +177,14 @@ class UserResource
         fun updateUser(
             @PathParam("projectId") projectId: String,
             @PathParam("userId") userId: String,
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
             updateRequest: UpdateUserRequest,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    val project = requireProject(identity, projectId, Permits.USER_UPDATE, internal = true)
-                    val updatedUser =
-                        userService.updateUser(
-                            project,
-                            userId,
-                            updateRequest,
-                            headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!,
-                        )
-                    if (updatedUser == null) {
-                        Response
-                            .status(Response.Status.NOT_FOUND)
-                            .entity("User $userId not found or update failed")
-                            .build()
-                    } else {
-                        Response.ok(updatedUser.toParticipant()).build()
-                    }
-                }
-            } catch (e: Exception) {
-                logger.error("Error updating user $userId for project $projectId", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error updating user: ${e.message}")
-                        .build(),
-                )
-            }
+        ) = run(context, asyncResponse) { identity ->
+            val project = requireProject(identity, projectId, Permits.USER_UPDATE, internal = true)
+            val current = userService.getUser(project, userId) ?: throw NotFoundException()
+            if (!identity.isService && updateRequest.movesAccount) requireEveryRoleScope(identity, current, Permits.USER_UPDATE)
+            userService.updateUser(project, current, updateRequest).toParticipant()
         }
 
         @PUT
@@ -399,43 +192,36 @@ class UserResource
         fun updateParticipant(
             @PathParam("projectId") projectId: String,
             @PathParam("participantId") participantId: String,
-            @Context headers: HttpHeaders,
             @Context context: ContainerRequestContext,
             updateRequest: UpdateUserRequest,
             @Suspended asyncResponse: AsyncResponse,
-        ) {
-            try {
-                val identity = context.identity()
-                asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
-                    val project = requireSubject(identity, projectId, participantId, Permits.SUBJECT_UPDATE)
-                    val updatedParticipant =
-                        userService.updateParticipant(
-                            project,
-                            participantId,
-                            updateRequest,
-                            headers.getHeaderString(HttpHeaders.AUTHORIZATION)!!,
-                        )
-                    if (updatedParticipant == null) {
-                        Response
-                            .status(Response.Status.NOT_FOUND)
-                            .entity("Participant $participantId not found or update failed")
-                            .build()
-                    } else {
-                        Response.ok(updatedParticipant.toParticipant()).build()
-                    }
-                }
-            } catch (e: Exception) {
-                logger.error("Error updating participant $participantId for project $projectId", e)
-                asyncResponse.resume(
-                    Response
-                        .status(Response.Status.INTERNAL_SERVER_ERROR)
-                        .entity("Error updating participant: ${e.message}")
-                        .build(),
-                )
-            }
+        ) = run(context, asyncResponse) { identity ->
+            val (project, login) = requireSubject(identity, projectId, participantId, Permits.SUBJECT_UPDATE)
+            val current = userService.getParticipant(project, participantId) ?: throw NotFoundException()
+            // Subject#SUBJECT_UPDATE includes the participant itself; it may change its email and nothing else.
+            val isSelf = !identity.isService && identity.ketoSubjectId == login
+            if (isSelf && (updateRequest.changesManagementPortal || updateRequest.state != null)) throw ForbiddenException()
+            userService.updateParticipant(project, current, updateRequest).toParticipant()
         }
 
-        private fun ContainerRequestContext.identity() = getProperty(GatewayAuthFilter.IDENTITY_PROPERTY) as GatewayIdentity
+        private fun run(
+            context: ContainerRequestContext,
+            asyncResponse: AsyncResponse,
+            block: suspend (GatewayIdentity) -> Any,
+        ) {
+            val identity = context.getProperty(GatewayAuthFilter.IDENTITY_PROPERTY) as GatewayIdentity
+            asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) { block(identity) }
+        }
+
+        /** Only listed clients, and only on [internal] routes; they skip Keto. */
+        private fun requireService(
+            identity: GatewayIdentity,
+            internal: Boolean,
+        ) {
+            if (identity.isService && (!internal || identity.ketoSubjectId.removePrefix("client:") !in config.serviceClients)) {
+                throw ForbiddenException()
+            }
+        }
 
         /** @return the MP project name, after checking [permit] on it. */
         private suspend fun requireProject(
@@ -444,42 +230,65 @@ class UserResource
             permit: String,
             internal: Boolean,
         ): String {
-            if (identity.isService && !internal) throw ForbiddenException()
+            requireService(identity, internal)
             val project = userService.resolveProjectName(projectId)
             if (!identity.isService) keto.require(Namespaces.PROJECT, project, permit, identity)
             return project
         }
 
-        /** @return the MP project name, after checking [permit] on the participant's subject login in it. */
+        /** @return the MP project name and the participant's MP login, after checking [permit] on that login. */
         private suspend fun requireSubject(
             identity: GatewayIdentity,
             projectId: String,
             participantId: String,
             permit: String,
-        ): String {
+        ): Pair<String, String> {
+            requireService(identity, internal = true)
             val project = userService.resolveProjectName(projectId)
-            val login = userService.getParticipantLogin(project, participantId) ?: throw NotFoundException()
+            val login = userService.getParticipantLogin(participantId) ?: throw NotFoundException()
             if (!identity.isService) keto.require(Namespaces.SUBJECT, login, permit, identity)
-            return project
+            return project to login
         }
 
-        /** Recovery may be triggered by whoever may update the identity behind [email]; unknown is a deny. */
+        /** Services never grant roles: MP would apply them under its all-scope token. */
+        private suspend fun requireRoleGrant(
+            identity: GatewayIdentity,
+            role: NewRole,
+        ) {
+            if (identity.isService) throw ForbiddenException()
+            when (role.scope) {
+                NewRole.Scope.GLOBAL -> keto.require(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, Permits.ROLE_UPDATE, identity)
+                NewRole.Scope.ORGANIZATION -> keto.require(Namespaces.ORGANIZATION, role.organizationName!!, Permits.ROLE_UPDATE, identity)
+                NewRole.Scope.PROJECT -> keto.require(Namespaces.PROJECT, role.projectName!!, Permits.ROLE_UPDATE, identity)
+            }
+        }
+
+        /** [permit] on every project and organization [target] holds a role in, and on Platform for a global role. */
+        private suspend fun requireEveryRoleScope(
+            identity: GatewayIdentity,
+            target: CombinedUser,
+            permit: String,
+        ) {
+            for ((namespace, obj) in roleScopes(target.kratosInfo, target.radarInfo)) keto.require(namespace, obj, permit, identity)
+        }
+
+        /** Recovery hands over the account: allowed to whoever may update the identity behind [email]. Unknown is a deny. */
         private suspend fun requireRecoveryAllowed(
             identity: GatewayIdentity,
             email: String,
         ) {
             if (identity.isService) throw ForbiddenException()
             val target = userService.getIdentityByEmail(email) ?: throw ForbiddenException()
-            val allowed =
-                if (target.schemaId == UserServiceImpl.PARTICIPANT_SCHEMA_ID) {
-                    target.traits.projects.any { keto.allowed(Namespaces.SUBJECT, it.userId, Permits.SUBJECT_UPDATE, identity) }
-                } else {
-                    target.metadataPublic?.mpLogin?.let { keto.allowed(Namespaces.USER, it, Permits.USER_UPDATE, identity) } ?: false
-                }
-            if (!allowed) throw ForbiddenException()
+            val login = target.metadataPublic?.mpLogin ?: throw ForbiddenException()
+            if (target.schemaId == UserServiceImpl.PARTICIPANT_SCHEMA_ID) {
+                keto.require(Namespaces.SUBJECT, login, Permits.SUBJECT_UPDATE, identity)
+            } else {
+                keto.require(Namespaces.USER, login, Permits.USER_UPDATE, identity)
+                for ((namespace, obj) in roleScopes(target, null)) keto.require(namespace, obj, Permits.USER_UPDATE, identity)
+            }
         }
 
-        fun CombinedUser.toParticipant() =
+        private fun CombinedUser.toParticipant() =
             Participant(
                 id = id,
                 projectId = projectId,
@@ -492,8 +301,46 @@ class UserResource
                 attributes = radarInfo?.attributes ?: emptyMap(),
                 dateOfBirth = radarInfo?.dateOfBirth,
                 personName = radarInfo?.personName,
-                radarInfo = radarInfo,
-                kratosInfo = kratosInfo,
+                // Only what concerns this project: no other project's traits or roles, no metadata_admin.
+                radarInfo = radarInfo?.let { it.copy(roles = it.roles.filter { role -> role.projectName == projectId }) },
+                kratosInfo = kratosInfo?.visibleIn(projectId),
                 mpLogin = kratosInfo?.metadataPublic?.mpLogin,
             )
+
+        companion object {
+            private val UpdateUserRequest.movesAccount get() = email != null || traits != null || state != null
+
+            /** Where [kratos] (MP-written metadata_public) and [radar] say the user holds roles, as Keto objects. */
+            fun roleScopes(
+                kratos: KratosUser?,
+                radar: RadarUser?,
+            ): Set<Pair<String, String>> {
+                val platform = Namespaces.PLATFORM to Namespaces.PLATFORM_OBJECT
+                val scopes = mutableSetOf<Pair<String, String>>()
+                kratos?.metadataPublic?.let { metadata ->
+                    if (metadata.authorities.any { it == SYS_ADMIN }) scopes += platform
+                    for (role in metadata.roles) {
+                        val authority = role.substringAfterLast(':')
+                        val on = role.substringBeforeLast(':', missingDelimiterValue = "")
+                        scopes +=
+                            when {
+                                on.isEmpty() -> platform
+                                authority == ORGANIZATION_ADMIN -> Namespaces.ORGANIZATION to on
+                                else -> Namespaces.PROJECT to on
+                            }
+                    }
+                }
+                radar?.roles?.forEach { role ->
+                    when {
+                        role.authorityName == SYS_ADMIN -> scopes += platform
+                        role.organizationName != null -> scopes += Namespaces.ORGANIZATION to role.organizationName
+                        role.projectName != null -> scopes += Namespaces.PROJECT to role.projectName
+                    }
+                }
+                return scopes
+            }
+
+            private const val SYS_ADMIN = "ROLE_SYS_ADMIN"
+            private const val ORGANIZATION_ADMIN = "ROLE_ORGANIZATION_ADMIN"
+        }
     }

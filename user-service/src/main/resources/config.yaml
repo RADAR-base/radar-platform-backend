@@ -21,6 +21,11 @@ gateway:
 keto:
   readUrl: "http://keto-read:4466"
 
+# Hydra client ids that may call the internal routes with a client-credentials token
+# (env USER_SERVICE_SERVICE_CLIENTS, comma-separated, overrides). Empty: no service access.
+serviceClients:
+  - delegate-api
+
 # Kratos service configuration
 kratos:
   baseUrl: "http://kratos:4434"

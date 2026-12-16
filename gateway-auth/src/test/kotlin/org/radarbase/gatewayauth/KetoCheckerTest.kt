@@ -43,12 +43,14 @@ class KetoCheckerTest {
     private lateinit var checker: KetoChecker
     private val alice = GatewayIdentity("alice", isService = false)
     private val bob = GatewayIdentity("bob", isService = false)
+    private val root = GatewayIdentity("root", isService = false)
 
     @BeforeAll
     fun start() {
         keto.start()
         checker = KetoChecker("http://${keto.host}:${keto.getMappedPort(4466)}")
         writeTuple(PROJECT_NAME, "admins", "alice")
+        writeTuple("radar", "sys_admins", "root", namespace = Namespaces.PLATFORM)
     }
 
     @AfterAll
@@ -74,6 +76,16 @@ class KetoCheckerTest {
             runBlocking { checker.require(Namespaces.PROJECT, "other project", Permits.PROJECT_UPDATE, alice) }
         }
     }
+
+    @Test
+    fun sys_admin_is_allowed_on_every_object() =
+        runBlocking {
+            // radar-auth checks GLOBAL roles before any entity: Platform:radar first, then the object.
+            checker.require(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_UPDATE, root)
+            checker.require(Namespaces.PROJECT, "a project nobody holds a role in", Permits.PROJECT_READ, root)
+            checker.require(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, Permits.PROJECT_READ, root)
+            assertFalse(checker.allowed(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, Permits.PROJECT_READ, alice))
+        }
 
     @Test
     fun keto_down_is_503() =
@@ -176,11 +188,12 @@ class KetoCheckerTest {
     }
 
     private fun writeTuple(
-        project: String,
+        obj: String,
         relation: String,
         subjectId: String,
+        namespace: String = Namespaces.PROJECT,
     ) {
-        val body = """{"namespace":"Project","object":"$project","relation":"$relation","subject_id":"$subjectId"}"""
+        val body = """{"namespace":"$namespace","object":"$obj","relation":"$relation","subject_id":"$subjectId"}"""
         val request =
             HttpRequest.newBuilder(URI("http://${keto.host}:${keto.getMappedPort(4467)}/admin/relation-tuples"))
                 .header("Content-Type", "application/json")
@@ -209,6 +222,14 @@ class KetoCheckerTest {
             import { Namespace, Context } from "@ory/keto-namespace-types"
 
             class User implements Namespace {}
+
+            class Platform implements Namespace {
+              related: { sys_admins: User[] }
+              permits = {
+                PROJECT_READ: (ctx: Context): boolean => this.related.sys_admins.includes(ctx.subject),
+                PROJECT_UPDATE: (ctx: Context): boolean => this.related.sys_admins.includes(ctx.subject),
+              }
+            }
 
             class Project implements Namespace {
               related: { admins: User[] }

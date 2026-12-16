@@ -6,21 +6,30 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.radarbase.user.config.UserServiceConfig
+import org.radarbase.user.model.KratosUser
 import org.radarbase.user.service.ServiceTokenProvider
 
 class KratosClientTest {
@@ -71,8 +80,6 @@ class KratosClientTest {
                                 }
                             ]
                         },
-                        "verifiable_addresses": [],
-                        "recovery_addresses": [],
                         "metadata_public": {
                             "roles": ["user"],
                             "scope": ["read"],
@@ -132,6 +139,67 @@ class KratosClientTest {
             assertNotNull(project.consent)
             assertNotNull(project.additional)
             assertNotNull(project.eligibility)
+        }
+
+    private fun clientAnswering(
+        status: HttpStatusCode,
+        body: String = "",
+        onRequest: (HttpRequestData) -> Unit = {},
+    ): KratosClient {
+        val engine =
+            MockEngine { request ->
+                onRequest(request)
+                respond(ByteReadChannel(body), status, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        every { ktorClientFactory.createClient(any(), any(), any()) } returns
+            HttpClient(engine) { install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) } }
+        return KratosClient(config, ktorClientFactory, tokenProvider)
+    }
+
+    @Test
+    fun `identities without verifiable or recovery addresses decode`() =
+        runBlocking {
+            // Real Kratos omits both for identities created through the admin API without credentials.
+            assertEquals("test-id", client.getIdentity("test-id")?.id)
+        }
+
+    @Test
+    fun `one malformed identity is skipped, not the whole list`() =
+        runBlocking {
+            val good =
+                """{"id":"good","schema_id":"subject","schema_url":"","state":"active",""" +
+                    """"traits":{"email":"g@example.org"},"created_at":"","updated_at":""}"""
+            val broken = """{"id":"broken","schema_id":"subject","traits":"not an object"}"""
+            val users = clientAnswering(HttpStatusCode.OK, "[$broken,$good]").getIdentities()
+            assertEquals(listOf("good"), users.map { it.id })
+        }
+
+    @Test
+    fun `kratos errors are 503, never an empty answer`() =
+        runBlocking {
+            val failing = clientAnswering(HttpStatusCode.InternalServerError, "{}")
+            assertThrows<ServiceUnavailableException> { failing.getIdentities() }
+            assertThrows<ServiceUnavailableException> { failing.getIdentity("x") }
+            assertThrows<ServiceUnavailableException> { failing.getIdentityByEmail("x@example.org") }
+            assertThrows<ServiceUnavailableException> { failing.patchIdentity("x", "x@example.org", null) }
+            assertThrows<ServiceUnavailableException> { failing.triggerRecoveryEmail("x@example.org") }
+        }
+
+    @Test
+    fun `patchIdentity sends a JSON Patch of email and state only`() =
+        runBlocking {
+            var sent: HttpRequestData? = null
+            val identity = client.getIdentity("test-id")!!
+            val patching = clientAnswering(HttpStatusCode.OK, Json.encodeToString(KratosUser.serializer(), identity)) { sent = it }
+            patching.patchIdentity("test-id", "new@example.org", "inactive")
+            val request = sent!!
+            assertEquals(HttpMethod.Patch, request.method)
+            val ops = Json.parseToJsonElement(String((request.body as OutgoingContent.ByteArrayContent).bytes())).jsonArray
+            assertEquals(
+                listOf("/traits/email" to "new@example.org", "/state" to "inactive"),
+                ops.map { it.jsonObject.getValue("path").jsonPrimitive.content to it.jsonObject.getValue("value").jsonPrimitive.content },
+            )
+            assertTrue(ops.all { it.jsonObject.getValue("op").jsonPrimitive.content == "replace" })
         }
 
     @Test

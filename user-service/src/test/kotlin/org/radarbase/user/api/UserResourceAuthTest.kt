@@ -1,12 +1,24 @@
 package org.radarbase.user.api
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.coVerifyOrder
 import io.mockk.mockk
+import io.mockk.slot
+import jakarta.ws.rs.ServiceUnavailableException
 import jakarta.ws.rs.client.Entity
 import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.Response
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.glassfish.jersey.client.ClientConfig
 import org.glassfish.jersey.server.ResourceConfig
 import org.glassfish.jersey.test.JerseyTest
@@ -14,7 +26,9 @@ import org.glassfish.jersey.test.TestProperties
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -23,6 +37,7 @@ import org.junit.jupiter.api.assertThrows
 import org.radarbase.gatewayauth.GatewayIdentity
 import org.radarbase.gatewayauth.Namespaces
 import org.radarbase.gatewayauth.Permits
+import org.radarbase.gatewayauth.TestJwks
 import org.radarbase.jersey.config.ConfigLoader
 import org.radarbase.user.client.KratosClient
 import org.radarbase.user.client.RadarClient
@@ -32,8 +47,11 @@ import org.radarbase.user.model.KratosMetadataPublic
 import org.radarbase.user.model.KratosProject
 import org.radarbase.user.model.KratosTraits
 import org.radarbase.user.model.KratosUser
+import org.radarbase.user.model.ManagementPortalProxyResponse
+import org.radarbase.user.model.RadarOrganization
 import org.radarbase.user.model.RadarProject
 import org.radarbase.user.model.RadarUser
+import org.slf4j.LoggerFactory
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.images.builder.Transferable
@@ -46,10 +64,12 @@ import java.time.Duration
 
 /**
  * user-service behind the gateway (spec §8.1): Oathkeeper id_token, real Keto `v26.2.0` with the RADAR OPL
- * (copied from ManagementPortal `radar-auth/src/main/resources/keto/radar.opl.ts`), Kratos and MP mocked.
+ * (gateway-auth test fixtures, a copy of ManagementPortal `radar-auth/src/main/resources/keto/radar.opl.ts`),
+ * Kratos and MP mocked.
  *
- * Keto: alice admins p1, bob admins p2; researcher r1 is in p1 (identity k-r1), r2 in p2 (k-r2);
- * participant sub-1 (identity k-s1) is in p1. MP project ids: p1 = 1, p2 = 2.
+ * Keto: alice admins p1, bob admins p2, root is SYS_ADMIN; researcher r1 is in p1 (identity k-r1), r2 in p2
+ * (k-r2), r3 in p1 and p2 (k-r3), sa is SYS_ADMIN and in p1 (k-sa); participant sub-1 (identity k-s1) is in p1.
+ * MP project ids: p1 = 1, p2 = 2; organization org1 = 5.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class UserResourceAuthTest {
@@ -62,6 +82,17 @@ class UserResourceAuthTest {
             .waitingFor(Wait.forHttp("/health/ready").forPort(4466))
 
     private val jwks = TestJwks()
+    private val identities =
+        listOf(
+            researcher("k-r1", "r1", "p1:ROLE_PROJECT_ADMIN"),
+            researcher("k-r2", "r2", "p2:ROLE_PROJECT_ADMIN"),
+            researcher("k-r3", "r3", "p1:ROLE_PROJECT_ANALYST", "p2:ROLE_PROJECT_ANALYST"),
+            researcher("k-sa", "sa", "ROLE_SYS_ADMIN"),
+            participant("k-s1", "sub-1", "p1", "p0-former"),
+            // Traits are the participant's to edit: they claim sub-1, MP linked the identity to sub-2.
+            participant("k-s2", "sub-2", "p1", traitsLogin = "sub-1"),
+            participant("k-s3", null, "p1"),
+        ).associateBy { it.id }
     private lateinit var kratos: KratosClient
     private lateinit var radar: RadarClient
     private lateinit var app: JerseyTest
@@ -73,8 +104,13 @@ class UserResourceAuthTest {
         keto.start()
         tuple("Project", "p1", "admins", "alice")
         tuple("Project", "p2", "admins", "bob")
+        tuple("Platform", "radar", "sys_admins", "root")
+        tuple("Platform", "radar", "sys_admins", "sa")
         tuple("User", "r1", "projects", subjectSet = "Project" to "p1")
         tuple("User", "r2", "projects", subjectSet = "Project" to "p2")
+        tuple("User", "r3", "projects", subjectSet = "Project" to "p1")
+        tuple("User", "r3", "projects", subjectSet = "Project" to "p2")
+        tuple("User", "sa", "projects", subjectSet = "Project" to "p1")
         tuple("Subject", "sub-1", "project", subjectSet = "Project" to "p1")
         tuple("Subject", "sub-1", "self", "sub-1")
     }
@@ -90,17 +126,17 @@ class UserResourceAuthTest {
         kratos = mockk(relaxed = true)
         radar = mockk(relaxed = true)
         coEvery { radar.getProjects() } returns listOf(RadarProject(1, "p1"), RadarProject(2, "p2"))
-        coEvery { radar.getUsers("p1") } returns listOf(radarUser("r1", "k-r1"))
-        coEvery { radar.getUsers("p2") } returns listOf(radarUser("r2", "k-r2"))
-        coEvery { radar.getUser(any(), any()) } answers { radarUser(secondArg(), "k-${secondArg<String>()}") }
+        coEvery { radar.getOrganizations() } returns listOf(RadarOrganization(5, "org1"))
+        coEvery { radar.getUsers("p1") } returns listOf(radarUser("r1", "k-r1"), radarUser("r3", "k-r3"), radarUser("sa", "k-sa"))
+        coEvery { radar.getUsers("p2") } returns listOf(radarUser("r2", "k-r2"), radarUser("r3", "k-r3"))
         coEvery { radar.updateUser(any(), any(), any()) } answers { thirdArg() }
-        coEvery { radar.getParticipant(any(), any()) } answers { radarUser(secondArg(), "k-${secondArg<String>()}") }
+        coEvery { radar.getParticipant(any(), "sub-1") } returns radarUser("sub-1", "k-s1", project = "p1")
         coEvery { radar.updateParticipant(any(), any(), any()) } answers { thirdArg() }
-        coEvery { kratos.getIdentity("k-r1") } returns researcher("k-r1", "r1")
-        coEvery { kratos.getIdentity("k-r2") } returns researcher("k-r2", "r2")
-        coEvery { kratos.getIdentity("k-s1") } returns participant("k-s1", "p1", "sub-1")
-        coEvery { kratos.getIdentityByEmail("r1@example.org") } returns researcher("k-r1", "r1")
-        coEvery { kratos.updateIdentity(any(), any()) } answers { secondArg() }
+        coEvery { kratos.getIdentity(any()) } answers { identities[firstArg()] }
+        coEvery { kratos.getIdentityByEmail(any()) } answers {
+            identities.values.find { it.traits.email == firstArg<String>() }
+        }
+        coEvery { kratos.patchIdentity(any(), any(), any()) } answers { identities.getValue(firstArg()) }
         coEvery { kratos.triggerRecoveryEmail(any(), any()) } returns true
         app = app(ketoReadUrl).apply { setUp() }
     }
@@ -113,12 +149,16 @@ class UserResourceAuthTest {
         assertEquals(401, put("project/p1/user/k-r1", """{"email":"new@example.org"}""", "Bearer anything").status)
         assertEquals(401, put("project/p1/user/k-r1", """{"email":"new@example.org"}""", null).status)
         assertEquals(401, get("project/p1/users", "Bearer anything").status)
-        coVerify(exactly = 0) { kratos.updateIdentity(any(), any()) }
+        assertNoWrites()
     }
 
     @Test
-    fun health_is_public() {
-        assertNotEquals(401, get("health", null).status)
+    fun health_boots_and_is_public() {
+        // UserHealthMetric is built by HK2: a constructor it cannot satisfy fails the probe (I9).
+        val response = get("health", null)
+        val body = response.readEntity(String::class.java)
+        assertTrue(response.status == 200 || response.status == 503, "status ${response.status}: $body")
+        assertTrue("kratos" in body, body)
     }
 
     @Test
@@ -147,15 +187,33 @@ class UserResourceAuthTest {
     }
 
     @Test
-    fun researcher_of_p1_updates_user_in_p1() {
+    fun researcher_of_p1_updates_user_in_p1_with_a_json_patch() {
         val response = put("project/p1/user/k-r1", """{"state":"inactive","email":"r1-new@example.org"}""", jwks.user("alice"))
         assertEquals(200, response.status, response.readEntity(String::class.java))
-        coVerify {
-            kratos.updateIdentity(
-                "k-r1",
-                match { it.state == "inactive" && it.traits.email == "r1-new@example.org" && it.metadataPublic?.mpLogin == "r1" },
-            )
+        coVerify { kratos.patchIdentity("k-r1", "r1-new@example.org", "inactive") }
+        // Nothing for MP in this request.
+        coVerify(exactly = 0) { radar.updateUser(any(), any(), any()) }
+    }
+
+    @Test
+    fun kratos_is_written_before_mp() {
+        assertEquals(200, put("project/p1/user/k-r1", """{"email":"r1-new@example.org","personName":"R"}""", jwks.user("alice")).status)
+        coVerifyOrder {
+            kratos.patchIdentity("k-r1", "r1-new@example.org", null)
+            radar.updateUser("p1", "r1", match { it.personName == "R" })
         }
+    }
+
+    @Test
+    fun kratos_failure_is_503_and_mp_is_not_written() {
+        coEvery { kratos.patchIdentity(any(), any(), any()) } throws ServiceUnavailableException("kratos")
+        assertEquals(503, put("project/p1/user/k-r1", """{"email":"r1-new@example.org","personName":"R"}""", jwks.user("alice")).status)
+        assertEquals(503, put("project/p1/participants/k-s1", """{"state":"inactive","studyGroup":"g"}""", jwks.user("alice")).status)
+        coEvery { kratos.getIdentity(any()) } throws ServiceUnavailableException("kratos")
+        assertEquals(503, put("project/p1/user/k-r1", """{"personName":"R"}""", jwks.user("alice")).status)
+        assertEquals(503, put("project/p1/participants/k-s1", """{"studyGroup":"g"}""", jwks.user("alice")).status)
+        coVerify(exactly = 0) { radar.updateUser(any(), any(), any()) }
+        coVerify(exactly = 0) { radar.updateParticipant(any(), any(), any()) }
     }
 
     @Test
@@ -188,6 +246,85 @@ class UserResourceAuthTest {
     }
 
     @Test
+    fun participant_login_comes_from_metadata_public_not_traits() {
+        // k-s2's traits claim sub-1 (alice's participant); MP linked it to sub-2, which is in no project.
+        assertEquals(403, get("project/p1/participants/k-s2", jwks.user("alice")).status)
+        assertEquals(403, get("project/p1/participants/k-s2", jwks.user("sub-1")).status)
+        // Not linked by MP yet: not a participant anybody can address.
+        assertEquals(404, get("project/p1/participants/k-s3", jwks.user("alice")).status)
+        coVerify(exactly = 0) { radar.getParticipant(any(), "sub-1") }
+    }
+
+    @Test
+    fun participant_of_another_project_via_own_project_path_is_404() {
+        // bob is staff of p2 only; sub-1 is in p1. alice (p1) addressing sub-1 under p2 is not sub-1's project.
+        assertEquals(404, get("project/p2/participants/k-s1", jwks.user("alice")).status)
+        assertEquals(404, put("project/p2/participants/k-s1", """{"studyGroup":"g"}""", jwks.user("alice")).status)
+        assertNoWrites()
+    }
+
+    @Test
+    fun participant_may_change_only_its_own_email() {
+        val self = jwks.user("sub-1")
+        assertEquals(403, put("project/p1/participants/k-s1", """{"studyGroup":"g"}""", self).status)
+        assertEquals(403, put("project/p1/participants/k-s1", """{"status":"DEACTIVATED"}""", self).status)
+        assertEquals(403, put("project/p1/participants/k-s1", """{"attributes":{"a":"b"}}""", self).status)
+        assertEquals(403, put("project/p1/participants/k-s1", """{"state":"inactive"}""", self).status)
+        assertNoWrites()
+        assertEquals(200, put("project/p1/participants/k-s1", """{"email":"s1-new@example.org"}""", self).status)
+        coVerify { kratos.patchIdentity("k-s1", "s1-new@example.org", null) }
+        coVerify(exactly = 0) { radar.updateParticipant(any(), any(), any()) }
+    }
+
+    @Test
+    fun responses_carry_only_the_path_project_and_no_metadata_admin() {
+        val participant = get("project/p1/participants/k-s1", jwks.user("alice")).readEntity(String::class.java)
+        assertFalse("p0-former" in participant, participant)
+        assertFalse("admin-only" in participant, participant)
+        assertTrue("sub-1" in participant, participant)
+        val user = get("project/p1/user/k-r3", jwks.user("alice")).readEntity(String::class.java)
+        assertFalse("p2:" in user, user)
+        assertFalse("admin-only" in user, user)
+        val byEmail = get("project/p1/user/email/r3@example.org", jwks.user("alice")).readEntity(String::class.java)
+        assertFalse("p2:" in byEmail, byEmail)
+        assertFalse("admin-only" in byEmail, byEmail)
+        val list = get("project/p1/users", jwks.user("alice")).readEntity(String::class.java)
+        assertFalse("p2:" in list, list)
+        assertFalse("admin-only" in list, list)
+    }
+
+    @Test
+    fun email_or_state_change_needs_update_on_every_project_of_the_target() {
+        // r3 is also in p2, where alice has no role.
+        assertEquals(403, put("project/p1/user/k-r3", """{"email":"r3-new@example.org"}""", jwks.user("alice")).status)
+        assertEquals(403, put("project/p1/user/k-r3", """{"state":"inactive"}""", jwks.user("alice")).status)
+        assertEquals(403, put("project/p2/user/k-r3", """{"email":"r3-new@example.org"}""", jwks.user("bob")).status)
+        assertEquals(403, post("recovery", """{"email":"r3@example.org"}""", jwks.user("alice")).status)
+        assertNoWrites()
+        coVerify(exactly = 0) { kratos.triggerRecoveryEmail(any(), any()) }
+        // Fields that do not move the account stay with the path project.
+        assertEquals(200, put("project/p1/user/k-r3", """{"personName":"R3"}""", jwks.user("alice")).status)
+        assertEquals(200, put("project/p1/user/k-r3", """{"email":"r3-new@example.org"}""", jwks.user("root")).status)
+    }
+
+    @Test
+    fun sys_admin_target_is_changed_only_by_a_sys_admin() {
+        assertEquals(403, put("project/p1/user/k-sa", """{"email":"sa-new@example.org"}""", jwks.user("alice")).status)
+        assertEquals(403, put("project/p1/user/k-sa", """{"state":"inactive"}""", jwks.user("alice")).status)
+        assertNoWrites()
+        assertEquals(200, put("project/p1/user/k-sa", """{"state":"inactive"}""", jwks.user("root")).status)
+    }
+
+    @Test
+    fun sys_admin_is_allowed_on_every_project() {
+        val root = jwks.user("root")
+        assertEquals(200, get("project/p2/users", root).status)
+        assertEquals(200, get("project/p2/participants", root).status)
+        assertEquals(200, put("project/p1/user/k-r1", """{"personName":"x"}""", root).status)
+        assertEquals(200, get("project/p1/participants/k-s1", root).status)
+    }
+
+    @Test
     fun service_is_allowed_only_on_delegate_api_routes() {
         val svc = jwks.service("delegate-api")
         assertEquals(200, get("project/p2/users", svc).status)
@@ -201,12 +338,142 @@ class UserResourceAuthTest {
     }
 
     @Test
+    fun other_client_credentials_callers_are_403() {
+        val rogue = jwks.service("rogue-client")
+        assertEquals(403, get("project/p1/users", rogue).status)
+        assertEquals(403, put("project/p2/user/k-r2", """{"state":"inactive"}""", rogue).status)
+        assertEquals(403, get("project/p1/participants", rogue).status)
+        assertEquals(403, get("project/p1/participants/k-s1", rogue).status)
+        assertEquals(403, put("project/p1/participants/k-s1", """{"state":"inactive"}""", rogue).status)
+        assertEquals(403, post("project/p1/users", """{"email":"n@example.org"}""", rogue).status)
+        assertEquals(403, post("project/p1/participants", """{"email":"n@example.org","projectUserId":"n"}""", rogue).status)
+        assertNoWrites()
+    }
+
+    @Test
+    fun empty_service_client_list_allows_no_service() {
+        val closed = app(ketoReadUrl, serviceClients = emptyList()).apply { setUp() }
+        try {
+            val response =
+                closed.target("user-service/project/p1/users").request()
+                    .header(HttpHeaders.AUTHORIZATION, jwks.service("delegate-api"))
+                    .get()
+            assertEquals(403, response.status)
+        } finally {
+            closed.tearDown()
+        }
+    }
+
+    @Test
+    fun create_user_rejects_fields_mp_must_not_take_from_callers() {
+        for (field in listOf(
+            """"authorities":["ROLE_SYS_ADMIN"]""",
+            """"activated":true""",
+            """"accessToken":"t"""",
+            """"identity":"k-r1"""",
+            """"login":"root"""",
+            """"id":7""",
+            """"createdBy":"x"""",
+            """"somethingElse":1""",
+            """"roles":[{"authorityName":"ROLE_PROJECT_ADMIN"}]""",
+            """"roles":[{"projectName":"p1","authorityName":"ROLE_PARTICIPANT"}]""",
+            """"roles":[{"projectName":"p1","authorityName":"ROLE_SYS_ADMIN"}]""",
+            """"roles":[{"projectName":"p1","organizationName":"org1","authorityName":"ROLE_PROJECT_ADMIN"}]""",
+            """"roles":[{"projectId":2,"authorityName":"ROLE_PROJECT_ADMIN"}]""",
+        )) {
+            val response = post("project/p1/users", """{"email":"n@example.org",$field}""", jwks.user("alice"))
+            assertEquals(400, response.status, field)
+        }
+        coVerify(exactly = 0) { radar.createUserRaw(any(), any()) }
+    }
+
+    @Test
+    fun create_user_roles_need_role_update_where_they_are_granted() {
+        for (role in listOf(
+            """{"projectName":"p2","authorityName":"ROLE_PROJECT_ADMIN"}""",
+            """{"organizationName":"org1","authorityName":"ROLE_ORGANIZATION_ADMIN"}""",
+            """{"authorityName":"ROLE_SYS_ADMIN"}""",
+            // No permit on a project that does not exist either; not an existence oracle.
+            """{"projectName":"nope","authorityName":"ROLE_PROJECT_ADMIN"}""",
+        )) {
+            assertEquals(403, post("project/p1/users", """{"email":"n@example.org","roles":[$role]}""", jwks.user("alice")).status, role)
+        }
+        coVerify(exactly = 0) { radar.createUserRaw(any(), any()) }
+    }
+
+    @Test
+    fun create_user_forwards_only_what_was_checked() {
+        coEvery { radar.createUserRaw(any(), any()) } returns ManagementPortalProxyResponse(201, """{"login":"generated"}""")
+        val body = """{"email":"n@example.org","firstName":"N","roles":[{"projectName":"p1","authorityName":"ROLE_PROJECT_ADMIN"}]}"""
+        assertEquals(201, post("project/p1/users", body, jwks.user("alice")).status)
+        val forwarded = slot<String>()
+        coVerify { radar.createUserRaw("p1", capture(forwarded)) }
+        val json = Json.parseToJsonElement(forwarded.captured).jsonObject
+        assertEquals(setOf("login", "firstName", "lastName", "email", "langKey", "roles"), json.keys)
+        assertNotEquals("n@example.org", json.getValue("login").jsonPrimitive.content)
+        val role = json.getValue("roles").jsonArray.single().jsonObject
+        assertEquals("1", role.getValue("projectId").jsonPrimitive.content)
+        assertEquals("ROLE_PROJECT_ADMIN", role.getValue("authorityName").jsonPrimitive.content)
+        // root may grant SYS_ADMIN.
+        assertEquals(
+            201,
+            post(
+                "project/p1/users",
+                """{"email":"m@example.org","roles":[{"authorityName":"ROLE_SYS_ADMIN"}]}""",
+                jwks.user("root"),
+            ).status,
+        )
+    }
+
+    @Test
+    fun mp_error_bodies_are_not_passed_through() {
+        coEvery { radar.createUserRaw(any(), any()) } returns ManagementPortalProxyResponse(400, "org.hibernate.Exception: internal detail")
+        val response = post("project/p1/users", """{"email":"n@example.org"}""", jwks.user("alice"))
+        val body = response.readEntity(String::class.java)
+        assertEquals(400, response.status)
+        assertFalse("hibernate" in body, body)
+        assertTrue("request_id" in body, body)
+    }
+
+    @Test
+    fun created_participant_never_shows_another_projects_subject() {
+        coEvery { kratos.createIdentity(any()) } returns participant("k-new", null, "p1", traitsLogin = "p2-sub")
+        coEvery { radar.callKratosSubjectsWebhook(any()) } returns false
+        // MP refused the login (it exists in p2); its subject must not come back as the new participant.
+        coEvery { radar.getParticipant(any(), "p2-sub") } returns radarUser("p2-sub", "k-p2", project = "p2")
+        val response = post("project/p1/participants", """{"email":"new@example.org","projectUserId":"p2-sub"}""", jwks.user("alice"))
+        val body = response.readEntity(String::class.java)
+        assertEquals(200, response.status, body)
+        assertFalse("k-p2" in body, body)
+    }
+
+    @Test
     fun recovery_needs_update_on_the_target_user() {
         assertEquals(202, post("recovery", """{"email":"r1@example.org"}""", jwks.user("alice")).status)
         assertEquals(403, post("recovery", """{"email":"r1@example.org"}""", jwks.user("bob")).status)
         // Unknown address: same answer as a deny, so callers cannot probe for accounts.
         assertEquals(403, post("recovery", """{"email":"nobody@example.org"}""", jwks.user("alice")).status)
         coVerify(exactly = 1) { kratos.triggerRecoveryEmail(any(), any()) }
+    }
+
+    @Test
+    fun logs_carry_no_email_addresses() {
+        val appender = ListAppender<ILoggingEvent>().apply { start() }
+        val root = LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME) as Logger
+        root.addAppender(appender)
+        try {
+            get("project/p1/user/email/r1@example.org", jwks.user("alice"))
+            get("project/p1/user/email/nobody@example.org", jwks.user("alice"))
+            get("project/p2/user/email/r2@example.org", jwks.user("alice"))
+            post("recovery", """{"email":"r2@example.org"}""", jwks.user("alice"))
+        } finally {
+            root.detachAppender(appender)
+        }
+        assertTrue(appender.list.isNotEmpty())
+        for (event in appender.list) {
+            val text = event.formattedMessage + (event.throwableProxy?.message ?: "")
+            assertFalse("@example.org" in text, text)
+        }
     }
 
     @Test
@@ -246,25 +513,27 @@ class UserResourceAuthTest {
     }
 
     private fun assertNoWrites() {
-        coVerify(exactly = 0) { kratos.updateIdentity(any(), any()) }
+        coVerify(exactly = 0) { kratos.patchIdentity(any(), any(), any()) }
         coVerify(exactly = 0) { radar.updateUser(any(), any(), any()) }
         coVerify(exactly = 0) { radar.updateParticipant(any(), any(), any()) }
     }
 
-    private fun app(ketoUrl: String) =
-        object : JerseyTest() {
-            override fun configure(): ResourceConfig {
-                forceSet(TestProperties.CONTAINER_PORT, "0")
-                return userServiceApp(jwks.config(ketoUrl)) {
-                    bind(kratos).to(KratosClient::class.java).ranked(10)
-                    bind(radar).to(RadarClient::class.java).ranked(10)
-                }
-            }
-
-            override fun configureClient(config: ClientConfig) {
-                config.withTimeouts()
+    private fun app(
+        ketoUrl: String,
+        serviceClients: List<String> = listOf("delegate-api"),
+    ) = object : JerseyTest() {
+        override fun configure(): ResourceConfig {
+            forceSet(TestProperties.CONTAINER_PORT, "0")
+            return userServiceApp(jwks.config(ketoUrl, serviceClients)) {
+                bind(kratos).to(KratosClient::class.java).ranked(10)
+                bind(radar).to(RadarClient::class.java).ranked(10)
             }
         }
+
+        override fun configureClient(config: ClientConfig) {
+            config.withTimeouts()
+        }
+    }
 
     private fun request(
         path: String,
@@ -328,6 +597,7 @@ class UserResourceAuthTest {
         fun radarUser(
             login: String,
             identity: String,
+            project: String? = null,
         ) = RadarUser(
             id = 1,
             externalLink = null,
@@ -342,18 +612,32 @@ class UserResourceAuthTest {
             attributes = emptyMap(),
             login = login,
             identity = identity,
+            project = project?.let { RadarProject(it.removePrefix("p").toLong(), it) },
         )
 
         fun researcher(
             id: String,
             login: String,
-        ) = identity(id, "researcher", KratosTraits("$login@example.org"), KratosMetadataPublic(mpLogin = login))
+            vararg roles: String,
+        ) = identity(
+            id,
+            "researcher",
+            KratosTraits("$login@example.org"),
+            KratosMetadataPublic(roles = roles.toList(), mpLogin = login),
+        )
 
+        /** [login] is what MP wrote (metadata_public.mp_login); traits carry [traitsLogin] in each of [projects]. */
         fun participant(
             id: String,
-            project: String,
-            login: String,
-        ) = identity(id, "subject", KratosTraits("$login@example.org", listOf(KratosProject(project, null, login))), null)
+            login: String?,
+            vararg projects: String,
+            traitsLogin: String? = login,
+        ) = identity(
+            id,
+            "subject",
+            KratosTraits("${login ?: id}@example.org", projects.map { KratosProject(it, null, traitsLogin ?: id) }),
+            login?.let { KratosMetadataPublic(mpLogin = it) },
+        )
 
         private fun identity(
             id: String,
@@ -366,10 +650,8 @@ class UserResourceAuthTest {
             schemaUrl = "",
             state = "active",
             traits = traits,
-            verifiableAddresses = emptyList(),
-            recoveryAddresses = emptyList(),
             metadataPublic = metadataPublic,
-            metadataAdmin = null,
+            metadataAdmin = buildJsonObject { put("note", "admin-only") },
             createdAt = "",
             updatedAt = "",
             organizationId = null,

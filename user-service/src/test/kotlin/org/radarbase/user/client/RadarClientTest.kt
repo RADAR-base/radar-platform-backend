@@ -13,6 +13,7 @@ import io.ktor.utils.io.ByteReadChannel
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.radarbase.user.config.UserServiceConfig
 import org.radarbase.user.service.ServiceTokenProvider
 
@@ -160,9 +162,9 @@ class RadarClientTest {
         }
 
     @Test
-    fun `test getUser returns single user`() =
+    fun `test getParticipant returns one subject`() =
         runBlocking {
-            val user = client.getUser("project-1", "1")
+            val user = client.getParticipant("project-1", "testuser")
 
             assertNotNull(user)
             assertEquals(1L, user?.id)
@@ -203,7 +205,7 @@ class RadarClientTest {
         }
 
     @Test
-    fun `test getUser returns null for non-existent user`() =
+    fun `test getParticipant returns null for an unknown subject`() =
         runBlocking {
             mockEngine =
                 MockEngine { _: HttpRequestData ->
@@ -225,9 +227,35 @@ class RadarClientTest {
                 }
 
             val client = RadarClient(config, ktorClientFactory, testTokenProvider)
-            val user = client.getUser("project-1", "non-existent")
+            val user = client.getParticipant("project-1", "non-existent")
 
             assertNull(user)
+        }
+
+    @Test
+    fun `MP errors are 503, never an empty list`() =
+        runBlocking {
+            every { ktorClientFactory.createClient(any(), any(), any()) } returns
+                HttpClient(MockEngine { respond(ByteReadChannel("{}"), HttpStatusCode.BadGateway) }) {
+                    install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+                }
+            val failing = RadarClient(config, ktorClientFactory, mockk(relaxed = true))
+            assertThrows<ServiceUnavailableException> { failing.getUsers("p1") }
+            assertThrows<ServiceUnavailableException> { failing.getParticipants("p1") }
+            assertThrows<ServiceUnavailableException> { failing.getParticipant("p1", "s") }
+            assertThrows<ServiceUnavailableException> { failing.getProjects() }
+        }
+
+    @Test
+    fun `MP error bodies are not kept`() =
+        runBlocking {
+            every { ktorClientFactory.createClient(any(), any(), any()) } returns
+                HttpClient(MockEngine { respond(ByteReadChannel("internal detail"), HttpStatusCode.Conflict) }) {
+                    install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+                }
+            val response = RadarClient(config, ktorClientFactory, mockk(relaxed = true)).createUserRaw("p1", "{}")
+            assertEquals(409, response.status)
+            assertNull(response.body)
         }
 
     @Test

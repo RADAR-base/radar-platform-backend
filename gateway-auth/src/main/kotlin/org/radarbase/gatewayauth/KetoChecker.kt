@@ -46,8 +46,20 @@ class KetoChecker(readUrl: String) : AutoCloseable {
         if (!allowed(namespace, obj, permit, identity)) throw ForbiddenException()
     }
 
-    /** @throws ServiceUnavailableException when Keto fails. */
+    /**
+     * Global roles first, as radar-auth does: `Platform:radar#permit`, then the object itself.
+     * @throws ServiceUnavailableException when Keto fails.
+     */
     suspend fun allowed(
+        namespace: String,
+        obj: String,
+        permit: String,
+        identity: GatewayIdentity,
+    ): Boolean =
+        check(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, permit, identity) ||
+            (namespace != Namespaces.PLATFORM && check(namespace, obj, permit, identity))
+
+    private suspend fun check(
         namespace: String,
         obj: String,
         permit: String,

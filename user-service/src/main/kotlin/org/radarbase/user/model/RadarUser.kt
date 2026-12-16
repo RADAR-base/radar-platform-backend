@@ -59,9 +59,11 @@ data class RadarProjectGroup(
 
 @Serializable
 data class RadarRole(
-    val id: Long,
-    val projectId: Long,
-    val projectName: String,
+    val id: Long? = null,
+    // Null for global (SYS_ADMIN) and organization roles.
+    val projectId: Long? = null,
+    val projectName: String? = null,
+    val organizationName: String? = null,
     val authorityName: String,
 )
 
