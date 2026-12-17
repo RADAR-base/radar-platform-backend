@@ -40,5 +40,6 @@ class UserServiceConfigTest {
         assertEquals("http://radar-kratos-admin", c.kratos.baseUrl)
         assertEquals("/admin/identities", c.kratos.endpoints.identities)
         assertEquals("/admin/identities/{id}", c.kratos.endpoints.identity)
+        assertEquals("/admin/health/ready", c.kratos.endpoints.health)
     }
 }

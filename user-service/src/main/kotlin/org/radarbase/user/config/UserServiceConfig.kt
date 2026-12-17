@@ -73,7 +73,7 @@ data class UserServiceConfig(
         data class KratosEndpoints(
             val identities: String = "/admin/identities",
             val identity: String = "/admin/identities/{id}",
-            val health: String = "/kratos/health/ready",
+            val health: String = "/admin/health/ready",
             /**
              * API (non-browser) recovery flow init endpoint.
              * For deployments that are reverse-proxied under `/kratos`, this default should work.
