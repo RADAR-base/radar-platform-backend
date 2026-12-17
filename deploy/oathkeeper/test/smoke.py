@@ -234,6 +234,8 @@ def run():
     expect("wrong method", 404, "POST", f"{D}/projects/p1/status", None, {})
     expect("wrong method", 404, "DELETE", "/user-service/project/p1/user/x", alice)
     expect("near miss", 404, "GET", f"{D}/projects/p1/status/x")
+    expect("path parameter with ; refused", 404, "GET", f"{D}/projects/p1;x/status", alice)
+    expect("path parameter with ; refused (user-service)", 404, "GET", "/user-service/project/p1;x/users", alice)
     expect("near miss", 404, "GET", f"{D}/users/a/b", alice)
 
     print("# /api/internal (SEP UI auth app) is never routed", flush=True)
