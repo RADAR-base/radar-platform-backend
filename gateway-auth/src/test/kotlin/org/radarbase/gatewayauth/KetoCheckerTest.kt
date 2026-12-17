@@ -9,6 +9,7 @@ import jakarta.ws.rs.ForbiddenException
 import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterAll
@@ -106,8 +107,8 @@ class KetoCheckerTest {
     fun a_list_keeps_only_the_allowed_objects() =
         runBlocking {
             val objects = listOf(PROJECT_NAME) + (1..25).map { "other$it" }
-            suspend fun readable(identity: GatewayIdentity) =
-                checker.allowedProjects(objects, Permits.PROJECT_READ, identity)
+
+            suspend fun readable(identity: GatewayIdentity) = checker.allowedProjects(objects, Permits.PROJECT_READ, identity)
             assertEquals(setOf(PROJECT_NAME), readable(alice))
             assertEquals(setOf("other3"), readable(GatewayIdentity("orgadmin", isService = false)))
             assertEquals(emptySet<String>(), readable(bob))
@@ -144,9 +145,37 @@ class KetoCheckerTest {
     }
 
     @Test
+    fun a_list_checks_its_projects_in_batches_of_ten() {
+        val batches = ConcurrentLinkedQueue<Int>()
+        val roles = (1..25).map { "p$it" }
+        stub { exchange ->
+            if (exchange.requestMethod == "GET" && "namespace=Project" in exchange.requestURI.query) {
+                exchange.respond(
+                    200,
+                    roles.joinToString(",", """{"relation_tuples":[""", """],"next_page_token":""}""") { """{"object":"$it"}""" },
+                )
+            } else {
+                listStub(exchange, ConcurrentLinkedQueue(), batches = batches)
+            }
+        }.use { (url) ->
+            val readable = KetoChecker(url).use { runBlocking { it.allowedProjects(roles, Permits.PROJECT_READ, alice) } }
+            assertEquals(setOf("p2", "p4"), readable)
+        }
+        // Keto refuses batches over its default limit.max_batch_size of 10.
+        assertEquals(listOf(5, 10, 10), batches.sorted())
+    }
+
+    @Test
     fun a_list_with_any_broken_answer_is_503() {
         // The caller's roles, their organizations, the projects of one, and a single check.
-        for (broken in listOf("namespace=Project&subject_id=", "namespace=Organization", "subject_set.object=org1", "p4")) {
+        for (broken in listOf(
+            "namespace=Project&subject_id=",
+            "namespace=Organization",
+            "subject_set.object=org1",
+            "p4",
+            "error",
+            "short",
+        )) {
             stub { listStub(it, ConcurrentLinkedQueue(), broken) }.use { (url) ->
                 KetoChecker(url).use {
                     val objects = (1..25).map { "p$it" }
@@ -304,12 +333,12 @@ class KetoCheckerTest {
         assertTrue("subject=alice" in lines[1], lines[1])
     }
 
-    /** A local HTTP server answering every request with [handler]; closes with the returned pair's second element. */
     /** Keto as alice sees it: roles in p2, p3 (second page) and, through org1, p4 and p99; a check denies p3. */
     private fun listStub(
         exchange: HttpExchange,
         checked: MutableCollection<String>,
         broken: String? = null,
+        batches: MutableCollection<Int>? = null,
     ) {
         fun tuples(
             vararg objects: String,
@@ -317,8 +346,26 @@ class KetoCheckerTest {
         ) = objects.joinToString(",", """{"relation_tuples":[""", """],"next_page_token":"$next"}""") {
             """{"namespace":"any","object":"$it","relation":"any"}"""
         }
+        val request = exchange.requestBody.readBytes().decodeToString()
+        if ("/batch/" in exchange.requestURI.path) {
+            val objects =
+                Json.parseToJsonElement(request).jsonObject.getValue("tuples").jsonArray.map {
+                    it.jsonObject.getValue("object").jsonPrimitive.content
+                }
+            batches?.add(objects.size)
+            checked += objects
+            val results =
+                when (broken) {
+                    "short" -> objects.drop(1)
+                    else -> objects
+                }.joinToString(",", """{"results":[""", "]}") {
+                    val failed = broken == "error" && it == "p4"
+                    if (failed) """{"allowed":false,"error":"broken"}""" else """{"allowed":${it == "p2" || it == "p4"}}"""
+                }
+            return exchange.respond(if (broken in objects) 500 else 200, results)
+        }
         if (exchange.requestMethod == "POST") {
-            val obj = Json.parseToJsonElement(exchange.requestBody.readBytes().decodeToString()).jsonObject["object"]!!.jsonPrimitive.content
+            val obj = Json.parseToJsonElement(request).jsonObject["object"]!!.jsonPrimitive.content
             checked += obj
             return exchange.respond(if (obj == broken) 500 else 200, """{"allowed":${obj == "p2" || obj == "p4"}}""")
         }
@@ -333,6 +380,7 @@ class KetoCheckerTest {
         exchange.respond(if (broken != null && broken in query) 500 else 200, body)
     }
 
+    /** A local HTTP server answering every request with [handler]; closes with the returned pair's second element. */
     private fun stub(handler: (HttpExchange) -> Unit): AutoCloseablePair {
         val server =
             HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
