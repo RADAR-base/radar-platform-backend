@@ -50,7 +50,7 @@ data class UserServiceConfig(
     )
 
     data class KetoConfig(
-        val readUrl: String = "http://keto-read:4466",
+        val readUrl: String = "http://radar-keto-read:4466",
     )
 
     data class ServerConfig(
@@ -64,15 +64,15 @@ data class UserServiceConfig(
     )
 
     data class KratosConfig(
-        val baseUrl: String = "http://kratos:4434",
+        val baseUrl: String = "http://radar-kratos-admin",
         // At most 5 s and 1 retry (GETs only), whatever is set here (R47).
         val timeoutSeconds: Long = 5,
         val maxRetries: Int = 1,
         val endpoints: KratosEndpoints = KratosEndpoints(),
     ) {
         data class KratosEndpoints(
-            val identities: String = "/admin/kratos/identities",
-            val identity: String = "/admin/kratos/identities/{id}",
+            val identities: String = "/admin/identities",
+            val identity: String = "/admin/identities/{id}",
             val health: String = "/kratos/health/ready",
             /**
              * API (non-browser) recovery flow init endpoint.

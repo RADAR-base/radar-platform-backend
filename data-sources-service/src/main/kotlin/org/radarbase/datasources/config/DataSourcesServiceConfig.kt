@@ -60,7 +60,7 @@ data class DataSourcesServiceConfig(
     }
 
     data class RestSourcesConfig(
-        val baseUrl: String = "http://rest-sources-backend:8080/rest-sources/backend",
+        val baseUrl: String = "http://radar-rest-sources-backend:8080/rest-sources/backend",
         val timeoutSeconds: Long = 5,
         val maxRetries: Int = 3,
         val endpoints: RestSourcesEndpoints = RestSourcesEndpoints(),

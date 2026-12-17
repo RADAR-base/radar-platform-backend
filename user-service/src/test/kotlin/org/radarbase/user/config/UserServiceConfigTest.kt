@@ -32,4 +32,13 @@ class UserServiceConfigTest {
             .let { assertEquals("serviceAuth.clientId, clientSecret and tokenEndpoint are required", it.message) }
         assertDoesNotThrow { ready.validate() }
     }
+
+    @Test
+    fun kotlin_defaults_use_chart_service_names() {
+        val c = UserServiceConfig()
+        assertEquals("http://radar-keto-read:4466", c.keto.readUrl)
+        assertEquals("http://radar-kratos-admin", c.kratos.baseUrl)
+        assertEquals("/admin/identities", c.kratos.endpoints.identities)
+        assertEquals("/admin/identities/{id}", c.kratos.endpoints.identity)
+    }
 }

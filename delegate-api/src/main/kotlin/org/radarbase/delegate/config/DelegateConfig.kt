@@ -35,7 +35,7 @@ data class DelegateConfig(
     )
 
     data class KetoConfig(
-        val readUrl: String = "http://keto-read:4466",
+        val readUrl: String = "http://radar-keto-read:4466",
     )
 
     /**
@@ -57,22 +57,22 @@ data class DelegateConfig(
 }
 
 data class UserServiceConfig(
-    val baseUrl: String = "http://oathkeeper-proxy:4455/user-service",
+    val baseUrl: String = "http://radar-oathkeeper-proxy:4455/user-service",
 )
 
 data class ParticipantServiceConfig(
-    val baseUrl: String = "http://oathkeeper-proxy:4455/user-service",
+    val baseUrl: String = "http://radar-oathkeeper-proxy:4455/user-service",
 )
 
 /** project-, config- and data-sources-service: through Oathkeeper too, which signs delegate-api's id_token (R75). */
 data class ProjectServiceConfig(
-    val baseUrl: String = "http://oathkeeper-proxy:4455/project-service",
+    val baseUrl: String = "http://radar-oathkeeper-proxy:4455/project-service",
 )
 
 data class ConfigServiceConfig(
-    val baseUrl: String = "http://oathkeeper-proxy:4455/config-service",
+    val baseUrl: String = "http://radar-oathkeeper-proxy:4455/config-service",
 )
 
 data class DataSourcesServiceConfig(
-    val baseUrl: String = "http://oathkeeper-proxy:4455/data-sources-service",
+    val baseUrl: String = "http://radar-oathkeeper-proxy:4455/data-sources-service",
 )

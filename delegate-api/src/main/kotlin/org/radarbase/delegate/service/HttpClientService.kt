@@ -171,7 +171,7 @@ class HttpClientService(
         /** Client errors a caller can act on; anything else from a downstream is our failure, a 503. */
         private val PASSED_ON = setOf(400, 403, 404, 409, 422)
 
-        /** Host and first path segment, e.g. `oathkeeper-proxy/user-service`. */
+        /** Host and first path segment, e.g. `radar-oathkeeper-proxy/user-service`. */
         private fun service(url: String): String =
             runCatching { URI(url).let { "${it.host}/${it.rawPath.trimStart('/').substringBefore('/')}" } }.getOrDefault("unknown")
     }

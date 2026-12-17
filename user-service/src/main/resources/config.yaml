@@ -7,18 +7,18 @@ server:
 # Service authentication configuration. clientSecret has no default: set it, or the service refuses to start.
 serviceAuth:
   clientId: platform_backend
-  tokenEndpoint: http://hydra-public:4444/oauth2/token
+  tokenEndpoint: http://radar-hydra-public:4444/oauth2/token
   scope: SOURCEDATA.CREATE SOURCETYPE.UPDATE SOURCETYPE.DELETE AUTHORITY.UPDATE MEASUREMENT.DELETE PROJECT.READ AUDIT.CREATE USER.DELETE AUTHORITY.DELETE SUBJECT.DELETE MEASUREMENT.UPDATE SOURCEDATA.UPDATE SUBJECT.READ USER.UPDATE SOURCETYPE.CREATE AUTHORITY.READ USER.CREATE SOURCE.CREATE SOURCE.READ SUBJECT.CREATE ROLE.UPDATE ROLE.READ MEASUREMENT.READ PROJECT.UPDATE PROJECT.DELETE ROLE.DELETE SOURCE.DELETE SOURCETYPE.READ ROLE.CREATE SOURCEDATA.DELETE SUBJECT.UPDATE SOURCE.UPDATE PROJECT.CREATE AUDIT.READ MEASUREMENT.CREATE AUDIT.DELETE AUDIT.UPDATE AUTHORITY.CREATE USER.READ SOURCEDATA.READ
 
 # Oathkeeper id_token mutator: every request except GET /health must carry its id_token
 gateway:
-  jwksUrl: "http://oathkeeper-api:4456/.well-known/jwks.json"
-  issuer: "http://oathkeeper-api:4456/"
+  jwksUrl: "http://radar-oathkeeper-api:4456/.well-known/jwks.json"
+  issuer: "http://radar-oathkeeper-api:4456/"
   audience: "user-service"
 
 # Ory Keto read API (permission checks)
 keto:
-  readUrl: "http://keto-read:4466"
+  readUrl: "http://radar-keto-read:4466"
 
 # Hydra client ids that may call the internal routes with a client-credentials token
 # (env USER_SERVICE_SERVICE_CLIENTS, comma-separated, overrides). Empty: no service access.
@@ -27,13 +27,13 @@ serviceClients:
 
 # Kratos service configuration
 kratos:
-  baseUrl: "http://kratos:4434"
+  baseUrl: "http://radar-kratos-admin"
   timeoutSeconds: 5  # at most 5
   maxRetries: 1  # GETs only; at most 1
   # Optional: Configure specific endpoints
   endpoints:
-    identities: "/admin/kratos/identities"
-    identity: "/admin/kratos/identities/{id}"
+    identities: "/admin/identities"
+    identity: "/admin/identities/{id}"
 
 # Management Portal (Radar) configuration
 managementPortal:
