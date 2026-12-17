@@ -28,6 +28,10 @@ data class UserServiceConfig(
     val resourceConfig: Class<out EnhancerFactory> = UserJwtEnhancerFactory::class.java
 
     fun validate() {
+        // No committed defaults (R76): the deployment sets user-service's own Hydra client.
+        check(serviceAuth.clientId.isNotBlank() && serviceAuth.clientSecret.isNotBlank() && serviceAuth.tokenEndpoint.isNotBlank()) {
+            "serviceAuth.clientId, clientSecret and tokenEndpoint are required"
+        }
         check(URI(server.baseUri).host != null) { "Invalid baseUri: ${server.baseUri}" }
         check(URI(kratos.baseUrl).host != null) { "Invalid kratosBaseUrl: ${kratos.baseUrl}" }
         check(
