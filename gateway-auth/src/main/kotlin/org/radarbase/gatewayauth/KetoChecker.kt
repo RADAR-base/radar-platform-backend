@@ -9,13 +9,18 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 import java.net.URI
+import java.net.URLEncoder
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -31,7 +36,8 @@ class KetoChecker(
     private val httpClient: HttpClient = sharedClient,
     private val timeout: Duration = Duration.ofSeconds(2),
 ) : AutoCloseable {
-    private val checkUrl = "${readUrl.trimEnd('/')}/relation-tuples/check/openapi?max-depth=$MAX_DEPTH"
+    private val tuplesUrl = "${readUrl.trimEnd('/')}/relation-tuples"
+    private val checkUrl = "$tuplesUrl/check/openapi?max-depth=$MAX_DEPTH"
 
     @Volatile
     private var closed = false
@@ -60,24 +66,69 @@ class KetoChecker(
             (namespace != Namespaces.PLATFORM && check(namespace, obj, permit, identity))
 
     /**
-     * The [objects] on which the caller holds [permit]; the same answers as [allowed] for each, for filtering a list.
-     * A global role costs one check in all; otherwise one per object, [LIST_PARALLELISM] at a time.
+     * The [projects] on which the caller holds [permit]; the same answers as [allowed] for each, for filtering a list.
+     * A global role costs one check in all. Otherwise only the projects the caller has a role in, directly or through
+     * an organization, are checked, [LIST_PARALLELISM] at a time. A permit that Keto grants in any other way is not
+     * listed: extend [projectsWithRole] when the namespaces gain one.
      * @throws ServiceUnavailableException when Keto fails.
      */
-    suspend fun allowedAmong(
-        namespace: String,
-        objects: Collection<String>,
+    suspend fun allowedProjects(
+        projects: Collection<String>,
         permit: String,
         identity: GatewayIdentity,
     ): Set<String> {
-        val distinct = objects.toSet()
+        val distinct = projects.toSet()
         if (distinct.isEmpty()) return distinct
         if (check(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, permit, identity)) return distinct
-        return distinct.chunked(LIST_PARALLELISM).flatMapTo(mutableSetOf()) { chunk ->
-            coroutineScope {
-                chunk.map { obj -> async { obj.takeIf { check(namespace, it, permit, identity) } } }.awaitAll()
-            }.filterNotNull()
+        return inParallel(distinct intersect projectsWithRole(identity)) { project ->
+            project.takeIf { check(Namespaces.PROJECT, it, permit, identity) }
+        }.filterNotNullTo(mutableSetOf())
+    }
+
+    private suspend fun projectsWithRole(identity: GatewayIdentity): Set<String> {
+        val subject = identity.ketoSubjectId
+        val organizations = objects(Namespaces.ORGANIZATION, "subject_id" to subject)
+        val inOrganizations =
+            inParallel(organizations) {
+                objects(
+                    Namespaces.PROJECT,
+                    "relation" to "organization",
+                    "subject_set.namespace" to Namespaces.ORGANIZATION,
+                    "subject_set.object" to it,
+                    "subject_set.relation" to "",
+                )
+            }
+        return objects(Namespaces.PROJECT, "subject_id" to subject) + inOrganizations.flatten()
+    }
+
+    private suspend fun <T> inParallel(
+        items: Collection<String>,
+        block: suspend (String) -> T,
+    ): List<T> =
+        items.chunked(LIST_PARALLELISM).flatMap { chunk ->
+            coroutineScope { chunk.map { async { block(it) } }.awaitAll() }
         }
+
+    /** The objects of every tuple in [namespace] that matches [filter]. */
+    private suspend fun objects(
+        namespace: String,
+        vararg filter: Pair<String, String>,
+    ): Set<String> {
+        val found = mutableSetOf<String>()
+        var page = ""
+        do {
+            val query =
+                (listOf("namespace" to namespace) + filter + listOf("page_size" to "$PAGE_SIZE", "page_token" to page))
+                    .joinToString("&") { (name, value) -> "$name=${URLEncoder.encode(value, Charsets.UTF_8)}" }
+            page =
+                send(HttpRequest.newBuilder(URI.create("$tuplesUrl?$query")), namespace, "list", "<redacted>") { body ->
+                    body.getValue("relation_tuples").jsonArray.mapTo(found) {
+                        it.jsonObject.getValue("object").jsonPrimitive.content
+                    }
+                    body["next_page_token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                }
+        } while (page.isNotEmpty())
+        return found
     }
 
     /**
@@ -126,28 +177,38 @@ class KetoChecker(
         logSubject: String,
         query: JsonObjectBuilder.() -> Unit,
     ): Boolean {
-        val body = buildJsonObject(query)
-        return try {
-            check(!closed) { "closed" }
-            val request =
-                HttpRequest.newBuilder(URI.create(checkUrl))
-                    .timeout(timeout)
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-                    .build()
-            // The JDK timeout stops at the response headers; this bounds the body read too.
-            val response =
-                withTimeoutOrNull(timeout.toMillis()) { httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString()).await() }
-                    ?: error("timed out")
-            check(response.statusCode() in 200..299) { "status ${response.statusCode()}" }
+        val request =
+            HttpRequest.newBuilder(URI.create(checkUrl))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(buildJsonObject(query).toString()))
+        return send(request, namespace, relation, logSubject) { body ->
             // Only a JSON boolean counts; "true" as a string, numbers or null are a broken answer.
-            val allowed = Json.parseToJsonElement(response.body()).jsonObject["allowed"] as? JsonPrimitive
+            val allowed = body["allowed"] as? JsonPrimitive
             when {
                 allowed == null || allowed.isString -> error("allowed is not a boolean")
                 allowed.content == "true" -> true
                 allowed.content == "false" -> false
                 else -> error("allowed is not a boolean")
             }
+        }
+    }
+
+    private suspend fun <T> send(
+        request: HttpRequest.Builder,
+        namespace: String,
+        relation: String,
+        logSubject: String,
+        parse: (JsonObject) -> T,
+    ): T =
+        try {
+            check(!closed) { "closed" }
+            // The JDK timeout stops at the response headers; this bounds the body read too.
+            val response =
+                withTimeoutOrNull(timeout.toMillis()) {
+                    httpClient.sendAsync(request.timeout(timeout).build(), HttpResponse.BodyHandlers.ofString()).await()
+                } ?: error("timed out")
+            check(response.statusCode() in 200..299) { "status ${response.statusCode()}" }
+            parse(Json.parseToJsonElement(response.body()).jsonObject)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -160,7 +221,6 @@ class KetoChecker(
             )
             throw ServiceUnavailableException("Authorization service unavailable")
         }
-    }
 
     override fun close() {
         closed = true
@@ -173,6 +233,8 @@ class KetoChecker(
         const val MAX_DEPTH = 10
 
         private const val LIST_PARALLELISM = 10
+
+        private const val PAGE_SIZE = 1000
 
         private val sharedClient: HttpClient by lazy {
             HttpClient.newBuilder()

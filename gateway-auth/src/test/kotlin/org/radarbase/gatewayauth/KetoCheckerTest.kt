@@ -8,6 +8,9 @@ import com.sun.net.httpserver.HttpServer
 import jakarta.ws.rs.ForbiddenException
 import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -28,6 +31,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
@@ -58,6 +62,9 @@ class KetoCheckerTest {
         checker = KetoChecker("http://${keto.host}:${keto.getMappedPort(4466)}")
         writeTuple(PROJECT_NAME, "admins", "alice")
         writeTuple("radar", "sys_admins", "root", namespace = Namespaces.PLATFORM)
+        writeTuple("other3", "organization", subjectSet = Namespaces.ORGANIZATION to "org1")
+        writeTuple("other4", "organization", subjectSet = Namespaces.ORGANIZATION to "org2")
+        writeTuple("org1", "admins", "orgadmin", namespace = Namespaces.ORGANIZATION)
         writeTuple("s1", "project", subjectSet = Namespaces.PROJECT to PROJECT_NAME, namespace = Namespaces.SUBJECT)
     }
 
@@ -100,8 +107,9 @@ class KetoCheckerTest {
         runBlocking {
             val objects = listOf(PROJECT_NAME) + (1..25).map { "other$it" }
             suspend fun readable(identity: GatewayIdentity) =
-                checker.allowedAmong(Namespaces.PROJECT, objects, Permits.PROJECT_READ, identity)
+                checker.allowedProjects(objects, Permits.PROJECT_READ, identity)
             assertEquals(setOf(PROJECT_NAME), readable(alice))
+            assertEquals(setOf("other3"), readable(GatewayIdentity("orgadmin", isService = false)))
             assertEquals(emptySet<String>(), readable(bob))
             assertEquals(objects.toSet(), readable(root))
         }
@@ -116,19 +124,35 @@ class KetoCheckerTest {
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
         }.use { (url) ->
-            KetoChecker(url).use { runBlocking { it.allowedAmong(Namespaces.PROJECT, objects, Permits.PROJECT_READ, root) } }
+            KetoChecker(url).use { runBlocking { it.allowedProjects(objects, Permits.PROJECT_READ, root) } }
         }
         assertEquals(1, checks.get())
-        // Denied on the platform, then one broken answer among the projects: no partial list.
-        stub { exchange ->
-            val request = exchange.requestBody.readBytes().decodeToString()
-            val body = """{"allowed":${Namespaces.PLATFORM !in request}}""".toByteArray()
-            exchange.sendResponseHeaders(if ("\"p7\"" in request) 500 else 200, body.size.toLong())
-            exchange.responseBody.use { it.write(body) }
-        }.use { (url) ->
+    }
+
+    @Test
+    fun a_list_checks_only_the_projects_the_caller_has_a_role_in() {
+        val checked = ConcurrentLinkedQueue<String>()
+        stub { listStub(it, checked) }.use { (url) ->
             KetoChecker(url).use {
-                assertThrows<ServiceUnavailableException> {
-                    runBlocking { it.allowedAmong(Namespaces.PROJECT, objects, Permits.PROJECT_READ, alice) }
+                val objects = (1..25).map { "p$it" }
+                // p2 and p3 come from two pages of the caller's own roles, p4 from an organization; Keto denies p3.
+                val readable = runBlocking { it.allowedProjects(objects, Permits.PROJECT_READ, alice) }
+                assertEquals(setOf("p2", "p4"), readable)
+            }
+        }
+        assertEquals(listOf("p2", "p3", "p4", Namespaces.PLATFORM_OBJECT), checked.sorted())
+    }
+
+    @Test
+    fun a_list_with_any_broken_answer_is_503() {
+        // The caller's roles, their organizations, the projects of one, and a single check.
+        for (broken in listOf("namespace=Project&subject_id=", "namespace=Organization", "subject_set.object=org1", "p4")) {
+            stub { listStub(it, ConcurrentLinkedQueue(), broken) }.use { (url) ->
+                KetoChecker(url).use {
+                    val objects = (1..25).map { "p$it" }
+                    assertThrows<ServiceUnavailableException>(broken) {
+                        runBlocking { it.allowedProjects(objects, Permits.PROJECT_READ, alice) }
+                    }
                 }
             }
         }
@@ -281,6 +305,34 @@ class KetoCheckerTest {
     }
 
     /** A local HTTP server answering every request with [handler]; closes with the returned pair's second element. */
+    /** Keto as alice sees it: roles in p2, p3 (second page) and, through org1, p4 and p99; a check denies p3. */
+    private fun listStub(
+        exchange: HttpExchange,
+        checked: MutableCollection<String>,
+        broken: String? = null,
+    ) {
+        fun tuples(
+            vararg objects: String,
+            next: String = "",
+        ) = objects.joinToString(",", """{"relation_tuples":[""", """],"next_page_token":"$next"}""") {
+            """{"namespace":"any","object":"$it","relation":"any"}"""
+        }
+        if (exchange.requestMethod == "POST") {
+            val obj = Json.parseToJsonElement(exchange.requestBody.readBytes().decodeToString()).jsonObject["object"]!!.jsonPrimitive.content
+            checked += obj
+            return exchange.respond(if (obj == broken) 500 else 200, """{"allowed":${obj == "p2" || obj == "p4"}}""")
+        }
+        val query = exchange.requestURI.query
+        val body =
+            when {
+                "subject_set.object=org1" in query -> tuples("p4", "p99")
+                "namespace=Organization" in query -> tuples("org1")
+                "page_token=second" in query -> tuples("p3")
+                else -> tuples("p2", next = "second")
+            }
+        exchange.respond(if (broken != null && broken in query) 500 else 200, body)
+    }
+
     private fun stub(handler: (HttpExchange) -> Unit): AutoCloseablePair {
         val server =
             HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -355,10 +407,16 @@ class KetoCheckerTest {
               }
             }
 
-            class Project implements Namespace {
+            class Organization implements Namespace {
               related: { admins: User[] }
+            }
+
+            class Project implements Namespace {
+              related: { organization: Organization[]; admins: User[] }
               permits = {
-                PROJECT_READ: (ctx: Context): boolean => this.related.admins.includes(ctx.subject),
+                PROJECT_READ: (ctx: Context): boolean =>
+                  this.related.admins.includes(ctx.subject) ||
+                  this.related.organization.traverse((o) => o.related.admins.includes(ctx.subject)),
                 PROJECT_UPDATE: (ctx: Context): boolean => this.related.admins.includes(ctx.subject),
               }
             }

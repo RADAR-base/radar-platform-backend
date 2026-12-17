@@ -518,7 +518,7 @@ class DelegateResource {
         /** The projects of project-service's list that the caller may read; unknown ones are hidden. */
         suspend fun readable(listed: List<Project>): List<Project> {
             val named = listed.map { it to mp.nameOfListed(it.projectId) }
-            val names = keto.allowedAmong(Namespaces.PROJECT, named.mapNotNull { it.second }, Permits.PROJECT_READ, identity)
+            val names = keto.allowedProjects(named.mapNotNull { it.second }, Permits.PROJECT_READ, identity)
             return named.filter { it.second in names }.map { it.first }
         }
     }
