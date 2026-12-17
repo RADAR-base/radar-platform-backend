@@ -14,6 +14,7 @@ class PackagedDefaultsTest {
         assertFalse(bare.containsMatchIn(yaml), "bare service name in config.yaml: ${bare.find(yaml)?.value}")
         assertTrue("radar-oathkeeper-api:4456" in yaml, "config.yaml should mention radar-oathkeeper-api:4456")
         assertTrue("radar-hydra-public:4444" in yaml, "config.yaml should mention radar-hydra-public:4444")
-        assertTrue("http://radar-rest-sources-backend:8080/rest-sources/backend" in yaml, "config.yaml should mention http://radar-rest-sources-backend:8080/rest-sources/backend")
+        val restSources = "http://radar-rest-sources-backend:8080/rest-sources/backend"
+        assertTrue(restSources in yaml, "config.yaml should mention $restSources")
     }
 }
