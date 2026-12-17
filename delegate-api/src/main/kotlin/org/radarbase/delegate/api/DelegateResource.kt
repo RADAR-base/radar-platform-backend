@@ -20,6 +20,7 @@ import jakarta.ws.rs.core.Context
 import jakarta.ws.rs.core.MediaType
 import jakarta.ws.rs.core.Response
 import kotlinx.coroutines.runBlocking
+import org.radarbase.delegate.model.Project
 import org.radarbase.delegate.service.DelegateApiService
 import org.radarbase.delegate.service.DelegateHealthMetric
 import org.radarbase.delegate.service.ManagementPortalClient
@@ -183,7 +184,7 @@ class DelegateResource {
     fun projects(
         @Suspended asyncResponse: AsyncResponse,
     ) = run(asyncResponse) {
-        apiService.getProjects().filter { readable(it.projectId) }
+        readable(apiService.getProjects())
     }
 
     // project-service takes MP's numeric project id.
@@ -514,10 +515,11 @@ class DelegateResource {
             return project
         }
 
-        /** Whether the caller may read the project project-service lists as [listedId]; unknown ones are hidden. */
-        suspend fun readable(listedId: String): Boolean {
-            val name = mp.nameOfListed(listedId) ?: return false
-            return keto.allowed(Namespaces.PROJECT, name, Permits.PROJECT_READ, identity)
+        /** The projects of project-service's list that the caller may read; unknown ones are hidden. */
+        suspend fun readable(listed: List<Project>): List<Project> {
+            val named = listed.map { it to mp.nameOfListed(it.projectId) }
+            val names = keto.allowedAmong(Namespaces.PROJECT, named.mapNotNull { it.second }, Permits.PROJECT_READ, identity)
+            return named.filter { it.second in names }.map { it.first }
         }
     }
 

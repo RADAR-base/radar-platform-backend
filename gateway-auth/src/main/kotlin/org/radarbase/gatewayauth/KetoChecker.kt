@@ -3,6 +3,9 @@ package org.radarbase.gatewayauth
 import jakarta.ws.rs.ForbiddenException
 import jakarta.ws.rs.ServiceUnavailableException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -55,6 +58,27 @@ class KetoChecker(
     ): Boolean =
         check(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, permit, identity) ||
             (namespace != Namespaces.PLATFORM && check(namespace, obj, permit, identity))
+
+    /**
+     * The [objects] on which the caller holds [permit]; the same answers as [allowed] for each, for filtering a list.
+     * A global role costs one check in all; otherwise one per object, [LIST_PARALLELISM] at a time.
+     * @throws ServiceUnavailableException when Keto fails.
+     */
+    suspend fun allowedAmong(
+        namespace: String,
+        objects: Collection<String>,
+        permit: String,
+        identity: GatewayIdentity,
+    ): Set<String> {
+        val distinct = objects.toSet()
+        if (distinct.isEmpty()) return distinct
+        if (check(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, permit, identity)) return distinct
+        return distinct.chunked(LIST_PARALLELISM).flatMapTo(mutableSetOf()) { chunk ->
+            coroutineScope {
+                chunk.map { obj -> async { obj.takeIf { check(namespace, it, permit, identity) } } }.awaitAll()
+            }.filterNotNull()
+        }
+    }
 
     /**
      * Whether the tuple `namespace:obj#relation@subjectNamespace:subjectObject` holds, e.g. that participant
@@ -147,6 +171,8 @@ class KetoChecker(
 
         /** A request can only lower Keto's `limit.max_read_depth`; servers are configured with 10 (R6). */
         const val MAX_DEPTH = 10
+
+        private const val LIST_PARALLELISM = 10
 
         private val sharedClient: HttpClient by lazy {
             HttpClient.newBuilder()

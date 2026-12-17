@@ -30,6 +30,7 @@ import java.net.http.HttpResponse
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class KetoCheckerTest {
@@ -93,6 +94,45 @@ class KetoCheckerTest {
             checker.require(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, Permits.PROJECT_READ, root)
             assertFalse(checker.allowed(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, Permits.PROJECT_READ, alice))
         }
+
+    @Test
+    fun a_list_keeps_only_the_allowed_objects() =
+        runBlocking {
+            val objects = listOf(PROJECT_NAME) + (1..25).map { "other$it" }
+            suspend fun readable(identity: GatewayIdentity) =
+                checker.allowedAmong(Namespaces.PROJECT, objects, Permits.PROJECT_READ, identity)
+            assertEquals(setOf(PROJECT_NAME), readable(alice))
+            assertEquals(emptySet<String>(), readable(bob))
+            assertEquals(objects.toSet(), readable(root))
+        }
+
+    @Test
+    fun a_list_costs_one_check_for_a_global_role_and_fails_closed() {
+        val checks = AtomicInteger()
+        val objects = (1..25).map { "p$it" }
+        stub { exchange ->
+            checks.incrementAndGet()
+            val body = """{"allowed":true}""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }.use { (url) ->
+            KetoChecker(url).use { runBlocking { it.allowedAmong(Namespaces.PROJECT, objects, Permits.PROJECT_READ, root) } }
+        }
+        assertEquals(1, checks.get())
+        // Denied on the platform, then one broken answer among the projects: no partial list.
+        stub { exchange ->
+            val request = exchange.requestBody.readBytes().decodeToString()
+            val body = """{"allowed":${Namespaces.PLATFORM !in request}}""".toByteArray()
+            exchange.sendResponseHeaders(if ("\"p7\"" in request) 500 else 200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }.use { (url) ->
+            KetoChecker(url).use {
+                assertThrows<ServiceUnavailableException> {
+                    runBlocking { it.allowedAmong(Namespaces.PROJECT, objects, Permits.PROJECT_READ, alice) }
+                }
+            }
+        }
+    }
 
     @Test
     fun keto_down_is_503() =
