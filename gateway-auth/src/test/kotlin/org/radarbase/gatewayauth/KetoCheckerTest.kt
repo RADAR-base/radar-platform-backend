@@ -63,6 +63,10 @@ class KetoCheckerTest {
         checker = KetoChecker("http://${keto.host}:${keto.getMappedPort(4466)}")
         writeTuple(PROJECT_NAME, "admins", "alice")
         writeTuple("radar", "sys_admins", "root", namespace = Namespaces.PLATFORM)
+        // Every project links the platform, as ManagementPortal writes it.
+        for (project in listOf(PROJECT_NAME, "a project nobody holds a role in")) {
+            writeTuple(project, "platform", subjectSet = Namespaces.PLATFORM to Namespaces.PLATFORM_OBJECT)
+        }
         writeTuple("other3", "organization", subjectSet = Namespaces.ORGANIZATION to "org1")
         writeTuple("other4", "organization", subjectSet = Namespaces.ORGANIZATION to "org2")
         writeTuple("org1", "admins", "orgadmin", namespace = Namespaces.ORGANIZATION)
@@ -96,12 +100,33 @@ class KetoCheckerTest {
     @Test
     fun sys_admin_is_allowed_on_every_object() =
         runBlocking {
-            // radar-auth checks GLOBAL roles before any entity: Platform:radar first, then the object.
+            // Projects admit the platform's sys_admins through their platform link; Platform itself directly.
             checker.require(Namespaces.PROJECT, PROJECT_NAME, Permits.PROJECT_UPDATE, root)
             checker.require(Namespaces.PROJECT, "a project nobody holds a role in", Permits.PROJECT_READ, root)
             checker.require(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, Permits.PROJECT_READ, root)
             assertFalse(checker.allowed(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, Permits.PROJECT_READ, alice))
         }
+
+    @Test
+    fun a_project_or_subject_check_costs_one_call_and_others_check_the_platform_first() {
+        fun calls(namespace: String): Int {
+            val checks = AtomicInteger()
+            stub { exchange ->
+                checks.incrementAndGet()
+                val body = """{"allowed":false}""".toByteArray()
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }.use { (url) ->
+                KetoChecker(url).use { runBlocking { it.allowed(namespace, "x", Permits.PROJECT_READ, alice) } }
+            }
+            return checks.get()
+        }
+        assertEquals(1, calls(Namespaces.PROJECT))
+        assertEquals(1, calls(Namespaces.SUBJECT))
+        assertEquals(2, calls(Namespaces.ORGANIZATION))
+        assertEquals(2, calls(Namespaces.USER))
+        assertEquals(1, calls(Namespaces.PLATFORM))
+    }
 
     @Test
     fun a_list_keeps_only_the_allowed_objects() =
@@ -460,12 +485,15 @@ class KetoCheckerTest {
             }
 
             class Project implements Namespace {
-              related: { organization: Organization[]; admins: User[] }
+              related: { platform: Platform[]; organization: Organization[]; admins: User[] }
               permits = {
                 PROJECT_READ: (ctx: Context): boolean =>
                   this.related.admins.includes(ctx.subject) ||
-                  this.related.organization.traverse((o) => o.related.admins.includes(ctx.subject)),
-                PROJECT_UPDATE: (ctx: Context): boolean => this.related.admins.includes(ctx.subject),
+                  this.related.organization.traverse((o) => o.related.admins.includes(ctx.subject)) ||
+                  this.related.platform.traverse((p) => p.related.sys_admins.includes(ctx.subject)),
+                PROJECT_UPDATE: (ctx: Context): boolean =>
+                  this.related.admins.includes(ctx.subject) ||
+                  this.related.platform.traverse((p) => p.related.sys_admins.includes(ctx.subject)),
               }
             }
 

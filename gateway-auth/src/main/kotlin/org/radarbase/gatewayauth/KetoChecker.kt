@@ -56,7 +56,9 @@ class KetoChecker(
     }
 
     /**
-     * Global roles first, as radar-auth does: `Platform:radar#permit`, then the object itself.
+     * One check for a project or subject: every project links `Platform:radar`, so its permits admit the platform's
+     * sys_admins and a subject's admit them through its project. Organizations and users do not link the platform:
+     * `Platform:radar#permit` is checked first for those, then the object itself.
      * @throws ServiceUnavailableException when Keto fails.
      */
     suspend fun allowed(
@@ -65,8 +67,12 @@ class KetoChecker(
         permit: String,
         identity: GatewayIdentity,
     ): Boolean =
-        check(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, permit, identity) ||
-            (namespace != Namespaces.PLATFORM && check(namespace, obj, permit, identity))
+        when (namespace) {
+            Namespaces.PROJECT, Namespaces.SUBJECT, Namespaces.PLATFORM -> check(namespace, obj, permit, identity)
+            else ->
+                check(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, permit, identity) ||
+                    check(namespace, obj, permit, identity)
+        }
 
     /**
      * The [projects] on which the caller holds [permit]; the same answers as [allowed] for each, for filtering a list.
