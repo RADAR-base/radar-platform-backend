@@ -68,6 +68,8 @@ class DelegateResourceAuthTest {
         keto.start()
         tuple("Project", "p1", "admins", "alice")
         tuple("Project", "p2", "admins", "bob")
+        // MP links every project to the platform; SYS_ADMINs reach projects through it
+        for (project in listOf("p1", "p2")) tuple("Project", project, "platform", subjectSet = "Platform" to "radar")
         tuple("Platform", "radar", "sys_admins", "root")
         // Participants: s1 is in p1, s2 in p2, s-old left p1 (read access stays, R72).
         tuple("Subject", "s1", "project", subjectSet = "Project" to "p1")
@@ -169,11 +171,12 @@ class DelegateResourceAuthTest {
     }
 
     @Test
-    fun sys_admin_unknown_project_name_is_404_others_403() {
+    fun unknown_project_name_is_403_for_everyone() {
+        // An unknown project has no platform link in Keto, so a SYS_ADMIN is denied like anyone else.
         val root = jwks.user("root")
-        assertEquals(404, get("participants?projectId=nope", root).status)
-        assertEquals(404, get("projects/nope/groups", root).status)
-        assertEquals(404, get("config/projects/nope", root).status)
+        assertEquals(403, get("participants?projectId=nope", root).status)
+        assertEquals(403, get("projects/nope/groups", root).status)
+        assertEquals(403, get("config/projects/nope", root).status)
         assertEquals(403, get("participants?projectId=nope", jwks.user("alice")).status)
         coVerify(exactly = 0) { participants.getParticipants("nope", any()) }
     }
