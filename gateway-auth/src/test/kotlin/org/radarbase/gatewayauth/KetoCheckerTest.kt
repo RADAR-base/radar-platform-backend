@@ -108,12 +108,22 @@ class KetoCheckerTest {
         }
 
     @Test
+    fun sys_admin_passes_on_a_project_keto_does_not_hold_so_the_service_can_answer_404() =
+        runBlocking {
+            checker.require(Namespaces.PROJECT, "no such project", Permits.PROJECT_READ, root)
+            assertFalse(checker.allowed(Namespaces.PROJECT, "no such project", Permits.PROJECT_READ, alice))
+        }
+
+    @Test
     fun a_project_or_subject_check_costs_one_call_and_others_check_the_platform_first() {
-        fun calls(namespace: String): Int {
+        fun calls(
+            namespace: String,
+            allowed: Boolean = false,
+        ): Int {
             val checks = AtomicInteger()
             stub { exchange ->
                 checks.incrementAndGet()
-                val body = """{"allowed":false}""".toByteArray()
+                val body = """{"allowed":$allowed}""".toByteArray()
                 exchange.sendResponseHeaders(200, body.size.toLong())
                 exchange.responseBody.use { it.write(body) }
             }.use { (url) ->
@@ -121,8 +131,11 @@ class KetoCheckerTest {
             }
             return checks.get()
         }
-        assertEquals(1, calls(Namespaces.PROJECT))
-        assertEquals(1, calls(Namespaces.SUBJECT))
+        assertEquals(1, calls(Namespaces.PROJECT, allowed = true))
+        assertEquals(1, calls(Namespaces.SUBJECT, allowed = true))
+        // A denial also asks the platform, for objects Keto does not hold
+        assertEquals(2, calls(Namespaces.PROJECT))
+        assertEquals(2, calls(Namespaces.SUBJECT))
         assertEquals(2, calls(Namespaces.ORGANIZATION))
         assertEquals(2, calls(Namespaces.USER))
         assertEquals(1, calls(Namespaces.PLATFORM))

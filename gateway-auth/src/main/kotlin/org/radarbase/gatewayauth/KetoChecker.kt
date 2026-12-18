@@ -56,9 +56,10 @@ class KetoChecker(
     }
 
     /**
-     * One check for a project or subject: every project links `Platform:radar`, so its permits admit the platform's
-     * sys_admins and a subject's admit them through its project. Organizations and users do not link the platform:
-     * `Platform:radar#permit` is checked first for those, then the object itself.
+     * A project or subject is checked first: every project links `Platform:radar`, so its permits admit the
+     * platform's sys_admins and a subject's admit them through its project, in one call. Only a denial checks
+     * `Platform:radar#permit` too, so a sys_admin still passes for a project or subject Keto does not hold and the
+     * service answers 404 for it. Organizations and users do not link the platform: the platform is checked first.
      * @throws ServiceUnavailableException when Keto fails.
      */
     suspend fun allowed(
@@ -68,7 +69,10 @@ class KetoChecker(
         identity: GatewayIdentity,
     ): Boolean =
         when (namespace) {
-            Namespaces.PROJECT, Namespaces.SUBJECT, Namespaces.PLATFORM -> check(namespace, obj, permit, identity)
+            Namespaces.PLATFORM -> check(namespace, obj, permit, identity)
+            Namespaces.PROJECT, Namespaces.SUBJECT ->
+                check(namespace, obj, permit, identity) ||
+                    check(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, permit, identity)
             else ->
                 check(Namespaces.PLATFORM, Namespaces.PLATFORM_OBJECT, permit, identity) ||
                     check(namespace, obj, permit, identity)

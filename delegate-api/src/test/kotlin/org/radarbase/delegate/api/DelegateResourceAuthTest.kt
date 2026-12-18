@@ -171,12 +171,11 @@ class DelegateResourceAuthTest {
     }
 
     @Test
-    fun unknown_project_name_is_403_for_everyone() {
-        // An unknown project has no platform link in Keto, so a SYS_ADMIN is denied like anyone else.
+    fun sys_admin_unknown_project_name_is_404_others_403() {
         val root = jwks.user("root")
-        assertEquals(403, get("participants?projectId=nope", root).status)
-        assertEquals(403, get("projects/nope/groups", root).status)
-        assertEquals(403, get("config/projects/nope", root).status)
+        assertEquals(404, get("participants?projectId=nope", root).status)
+        assertEquals(404, get("projects/nope/groups", root).status)
+        assertEquals(404, get("config/projects/nope", root).status)
         assertEquals(403, get("participants?projectId=nope", jwks.user("alice")).status)
         coVerify(exactly = 0) { participants.getParticipants("nope", any()) }
     }
