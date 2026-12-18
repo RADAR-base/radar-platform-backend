@@ -120,6 +120,8 @@ class UserResourceAuthTest {
         keto.start()
         tuple("Project", "p1", "admins", "alice")
         tuple("Project", "p2", "admins", "bob")
+        // MP links every project to the platform; SYS_ADMINs reach projects through it
+        for (project in listOf("p1", "p2")) tuple("Project", project, "platform", subjectSet = "Platform" to "radar")
         tuple("Platform", "radar", "sys_admins", "root")
         tuple("Platform", "radar", "sys_admins", "sa")
         tuple("User", "r1", "projects", subjectSet = "Project" to "p1")
