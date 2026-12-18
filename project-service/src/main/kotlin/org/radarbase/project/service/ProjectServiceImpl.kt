@@ -10,6 +10,7 @@ import org.radarbase.project.model.Group
 import org.radarbase.project.model.ParticipantCount
 import org.radarbase.project.model.Project
 import org.radarbase.project.model.ProjectParticipant
+import org.radarbase.project.model.OrganizationSummary
 import org.radarbase.project.model.ProjectSummary
 import org.radarbase.project.model.RadarProject
 
@@ -113,6 +114,9 @@ class ProjectServiceImpl
         override suspend fun createProject(request: CreateProjectRequest) = radarProjectClient.createProject(request)
 
         override suspend fun getProjectByName(projectName: String): ProjectSummary? = radarProjectClient.getProjectByName(projectName)
+
+        override suspend fun getOrganizationByName(name: String): OrganizationSummary? =
+            if (radarProjectClient.organizationExists(name)) OrganizationSummary(name) else null
 
         override suspend fun updateProjectStatus(
             projectName: String,

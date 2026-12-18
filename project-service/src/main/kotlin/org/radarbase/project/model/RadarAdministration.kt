@@ -24,6 +24,12 @@ data class ProjectStatusRequest(
     val status: String,
 )
 
+/** An organization as found by its name. */
+@Serializable
+data class OrganizationSummary(
+    val name: String,
+)
+
 /** A project as found by its name. */
 @Serializable
 data class ProjectSummary(

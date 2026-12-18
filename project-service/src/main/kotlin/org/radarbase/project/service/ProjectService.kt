@@ -7,6 +7,7 @@ import org.radarbase.project.model.Group
 import org.radarbase.project.model.ParticipantCount
 import org.radarbase.project.model.Project
 import org.radarbase.project.model.ProjectParticipant
+import org.radarbase.project.model.OrganizationSummary
 import org.radarbase.project.model.ProjectSummary
 import org.radarbase.project.model.RadarProject
 
@@ -40,6 +41,9 @@ interface ProjectService {
     suspend fun createProject(request: CreateProjectRequest)
 
     suspend fun getProjectByName(projectName: String): ProjectSummary?
+
+    /** @return null when the organization does not exist. */
+    suspend fun getOrganizationByName(name: String): OrganizationSummary?
 
     /** @return false when the project does not exist. */
     suspend fun updateProjectStatus(

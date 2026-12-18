@@ -108,6 +108,15 @@ class ProjectResource
             Response.status(Response.Status.CREATED).build()
         }
 
+        @GET
+        @Path("/organizations/by-name/{name}")
+        fun getOrganizationByName(
+            @PathParam("name") name: String,
+            @Suspended asyncResponse: AsyncResponse,
+        ) = asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) {
+            projectService.getOrganizationByName(name) ?: throw NotFoundException()
+        }
+
         @POST
         @Path("/projects")
         fun createProject(

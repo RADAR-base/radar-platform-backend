@@ -29,12 +29,13 @@ import org.radarbase.project.config.ServerConfiguration
  */
 class ProjectServiceAuthTest {
     private val jwks = TestJwks()
-    private var orgCreateStatus = 201
     private val subjectPages = ArrayDeque<String>()
     private val mp =
         StubHttp { method, path ->
             when ("$method $path") {
-                "POST /api/organizations" -> orgCreateStatus to """{"id":1,"name":"acme","description":"Acme","location":""}"""
+                "POST /api/organizations" -> 201 to """{"id":2,"name":"beta","description":"Beta","location":""}"""
+                "GET /api/organizations/acme" -> 200 to """{"id":1,"name":"acme","description":"Acme","location":""}"""
+                "GET /api/organizations/beta" -> 404 to """{"error":"not found"}"""
                 "GET /api/projects/acme_study", "PUT /api/projects" -> 200 to PROJECT_JSON
                 "GET /api/projects/acme_new", "GET /api/projects/acme_gone" -> 404 to """{"error":"not found"}"""
                 "POST /api/projects" -> 201 to """{"id":9,"projectName":"acme_new"}"""
@@ -148,16 +149,26 @@ class ProjectServiceAuthTest {
     }
 
     @Test
-    fun creates_organizations_in_mp() {
+    fun creates_organizations_in_mp_and_a_taken_name_is_409() {
         val delegate = client("delegate-api")
-        assertEquals(201, send("POST", "project-service/organizations", """{"name":"acme","description":"Acme"}""", delegate).status)
+        assertEquals(201, send("POST", "project-service/organizations", """{"name":"beta","description":"Beta"}""", delegate).status)
         val sent = mpBody("POST", "/api/organizations")
-        assertEquals("acme", sent["name"]?.jsonPrimitive?.content)
-        assertEquals("Acme", sent["description"]?.jsonPrimitive?.content)
+        assertEquals("beta", sent["name"]?.jsonPrimitive?.content)
+        assertEquals("Beta", sent["description"]?.jsonPrimitive?.content)
         assertEquals("", sent["location"]?.jsonPrimitive?.content)
 
-        orgCreateStatus = 409
+        // MP answers a taken name with 400, so project-service looks first and says 409 itself.
         assertEquals(409, send("POST", "project-service/organizations", """{"name":"acme","description":"Acme"}""", delegate).status)
+        assertEquals(1, mp.requests.count { it.method == "POST" && it.path == "/api/organizations" })
+    }
+
+    @Test
+    fun reads_an_organization_by_name() {
+        val delegate = client("delegate-api")
+        val response = get("project-service/organizations/by-name/acme", delegate)
+        assertEquals(200, response.status)
+        assertEquals(Json.parseToJsonElement("""{"name":"acme"}"""), Json.parseToJsonElement(response.readEntity(String::class.java)))
+        assertEquals(404, get("project-service/organizations/by-name/beta", delegate).status)
     }
 
     @Test
@@ -227,6 +238,7 @@ class ProjectServiceAuthTest {
         assertEquals(403, send("POST", "project-service/organizations", org, user).status)
         assertEquals(403, send("POST", "project-service/organizations", org, client("agent")).status)
         assertEquals(403, get("project-service/projects/by-name/acme_study", user).status)
+        assertEquals(403, get("project-service/organizations/by-name/acme", user).status)
         assertEquals(403, send("PUT", "project-service/projects/by-name/acme_study/status", """{"status":"ENDED"}""", user).status)
         assertEquals(403, get("project-service/projects/by-name/acme_study/participants/count", user).status)
         assertTrue(mp.requests.isEmpty())

@@ -78,6 +78,8 @@ class RadarProjectClient
 
         suspend fun getProjects(): List<RadarProject> = call { client.get { mp("projects") } }.parse()
 
+        suspend fun organizationExists(name: String): Boolean = orNull { call { client.get { mp("organizations", name) } } } != null
+
         /** @return null when MP does not know the project. */
         suspend fun getProject(projectId: Long): RadarProject? =
             orNull { call { client.get { mp("projects", projectId.toString()) } }.parse() }
@@ -132,7 +134,9 @@ class RadarProjectClient
             }
         }
 
+        /** MP answers a taken organization name with 400, not 409, so look first and say 409 here. */
         suspend fun createOrganization(request: CreateOrganizationRequest) {
+            if (organizationExists(request.name)) throw ClientErrorException(409)
             call {
                 client.post {
                     mp("organizations")

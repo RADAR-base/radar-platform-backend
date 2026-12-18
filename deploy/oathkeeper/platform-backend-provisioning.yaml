@@ -1,4 +1,4 @@
-# Oathkeeper access rules for the provisioning endpoints of project- and user-service: organizations, projects by
+# Oathkeeper access rules for the provisioning endpoints of project- and user-service: organizations and projects by
 # name, and researcher accounts. Load beside platform-backend.yaml (same `regexp` strategy, same deny-by-default):
 # no rule here overlaps one there. Callers are client-credentials services; each service checks the id_token's
 # client_id against its own allow-list (project-service `gateway.clients`, user-service `serviceClients`).
@@ -21,7 +21,7 @@
 - id: platform-backend:project-service:provision-read
   match:
     methods: [GET]
-    url: <https?>://<[^/;]+>/project-service/projects/by-name/<[^/;]+><(/participants/count)?>
+    url: <https?>://<[^/;]+>/project-service/<(projects/by-name/[^/;]+(/participants/count)?|organizations/by-name/[^/;]+)>
   upstream:
     url: http://project-service:8082
   authenticators: *jwt
