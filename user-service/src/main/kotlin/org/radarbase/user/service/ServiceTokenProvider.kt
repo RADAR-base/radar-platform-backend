@@ -2,6 +2,7 @@ package org.radarbase.user.service
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.post
@@ -36,6 +37,11 @@ class ServiceTokenProvider
             HttpClient(CIO) {
                 install(ContentNegotiation) {
                     json()
+                }
+                // Callers wait on the token (under the mutex): a hung Hydra must fail them, not hold them.
+                install(HttpTimeout) {
+                    connectTimeoutMillis = 5_000
+                    requestTimeoutMillis = 5_000
                 }
             }
 

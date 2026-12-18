@@ -3,6 +3,7 @@ package org.radarbase.project.inject
 import jakarta.inject.Singleton
 import org.glassfish.jersey.internal.inject.AbstractBinder
 import org.glassfish.jersey.process.internal.RequestScoped
+import org.glassfish.jersey.server.ResourceConfig
 import org.radarbase.jersey.enhancer.JerseyResourceEnhancer
 import org.radarbase.jersey.filter.Filters
 import org.radarbase.jersey.service.AsyncCoroutineService
@@ -11,7 +12,6 @@ import org.radarbase.jersey.service.ScopedAsyncCoroutineService
 import org.radarbase.project.client.KtorClientFactory
 import org.radarbase.project.client.RadarProjectClient
 import org.radarbase.project.config.ProjectServiceConfiguration
-import org.radarbase.project.filter.AuthorizationFilter
 import org.radarbase.project.service.ProjectHealthMetric
 import org.radarbase.project.service.ProjectService
 import org.radarbase.project.service.ProjectServiceImpl
@@ -23,14 +23,15 @@ class ProjectResourceEnhancer(
     override val packages: Array<String> =
         arrayOf(
             "org.radarbase.project.resource",
-            "org.radarbase.project.filter",
         )
 
     override val classes: Array<Class<*>> =
         arrayOf(
             Filters.logResponse,
-            AuthorizationFilter::class.java,
         )
+
+    /** R75: Oathkeeper's id_token for delegate-api's client on every route but health. */
+    override fun ResourceConfig.enhance() = config.gateway.register(this, setOf("GET /health"))
 
     override fun AbstractBinder.enhance() {
         // Bind configuration

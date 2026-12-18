@@ -7,15 +7,18 @@ import org.radarbase.delegate.model.Participant
 import org.radarbase.delegate.model.Project
 import org.radarbase.delegate.model.ProjectParticipant
 import org.radarbase.delegate.model.User
-import org.radarbase.jersey.service.ProjectService
 import org.slf4j.LoggerFactory
 
+/**
+ * Calls the platform-backend services for [org.radarbase.delegate.api.DelegateResource], which has already checked
+ * Keto for the caller. Project-scoped calls get the project name; caches are per project name, and only hold what
+ * any caller allowed on that project may see.
+ */
 @Singleton
 class DelegateApiService
     @Inject
     constructor(
-        private val projectService: ProjectService,
-        private val delegateProjectService: org.radarbase.delegate.service.ProjectService,
+        private val delegateProjectService: ProjectService,
         private val userService: UserService,
         private val participantService: ParticipantService,
         private val configService: ConfigService,
@@ -29,7 +32,6 @@ class DelegateApiService
             projectId: String,
             authToken: String?,
         ): List<User> {
-            projectService.ensureProject(projectId)
             return userCache.withCache(
                 cacheKey = "users:$projectId",
                 fetchData = { userService.getUsers(projectId, authToken) },
@@ -42,7 +44,6 @@ class DelegateApiService
             userId: String,
             authToken: String?,
         ): User? {
-            projectService.ensureProject(projectId)
             return getUsers(projectId, authToken).find { it.id == userId }
         }
 
@@ -51,8 +52,7 @@ class DelegateApiService
             body: String,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectId)
-            val result = userService.createUser(projectId, body, authToken)
+            val result = userService.createUser(projectId, ForwardedBodies.newUser(body, projectId), authToken)
             userCache.clearCache("users:$projectId")
             return result
         }
@@ -63,8 +63,7 @@ class DelegateApiService
             body: String,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectId)
-            val result = userService.updateUser(projectId, userId, body, authToken)
+            val result = userService.updateUser(projectId, userId, ForwardedBodies.update(body), authToken)
             userCache.clearCache("users:$projectId")
             return result
         }
@@ -73,9 +72,8 @@ class DelegateApiService
             projectId: String,
             authToken: String?,
         ): List<Participant> {
-            projectId.let { projectService.ensureProject(it) }
             return participantCache.withCache(
-                cacheKey = "projectId",
+                cacheKey = "participants:$projectId",
                 fetchData = { participantService.getParticipants(projectId, authToken) },
                 logMessage = "Returning cached participants for project $projectId",
             )
@@ -86,7 +84,6 @@ class DelegateApiService
             participantId: String,
             authToken: String?,
         ): Participant? {
-            projectService.ensureProject(projectId)
             return getParticipants(projectId, authToken).find { it.id == participantId }
         }
 
@@ -95,9 +92,8 @@ class DelegateApiService
             body: String,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectId)
-            val result = participantService.createParticipant(projectId, body, authToken)
-            participantCache.clearCache("projectId")
+            val result = participantService.createParticipant(projectId, ForwardedBodies.newParticipant(body), authToken)
+            participantCache.clearCache("participants:$projectId")
             return result
         }
 
@@ -107,153 +103,109 @@ class DelegateApiService
             body: String,
             authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectId)
-            val result = participantService.updateParticipant(projectId, participantId, body, authToken)
-            participantCache.clearCache("projectId")
+            val result = participantService.updateParticipant(projectId, participantId, ForwardedBodies.update(body), authToken)
+            participantCache.clearCache("participants:$projectId")
             return result
         }
 
-        suspend fun getProjects(authToken: String?): List<Project> = delegateProjectService.getProjects(authToken)
+        suspend fun getProjects(): List<Project> = delegateProjectService.getProjects()
 
-        suspend fun getProject(
-            projectId: String,
-            authToken: String?,
-        ): Project? = delegateProjectService.getProject(projectId, authToken)
+        suspend fun getProject(projectId: String): Project? = delegateProjectService.getProject(projectId)
 
-        suspend fun getProjectParticipants(
-            projectId: String,
-            authToken: String?,
-        ): List<ProjectParticipant> = delegateProjectService.getProjectParticipants(projectId, authToken)
+        suspend fun getProjectParticipants(projectId: String): List<ProjectParticipant> =
+            delegateProjectService.getProjectParticipants(projectId)
 
         suspend fun getProjectParticipant(
             projectId: String,
             participantId: String,
-            authToken: String?,
-        ): ProjectParticipant? = delegateProjectService.getProjectParticipant(projectId, participantId, authToken)
+        ): ProjectParticipant? = delegateProjectService.getProjectParticipant(projectId, participantId)
 
-        suspend fun listGroups(
-            projectName: String,
-            authToken: String?,
-        ): List<Group> {
-            projectService.ensureProject(projectName)
-            return delegateProjectService.listGroups(projectName, authToken)
+        suspend fun listGroups(projectName: String): List<Group> {
+            return delegateProjectService.listGroups(projectName)
         }
 
         suspend fun createGroup(
             projectName: String,
             body: String,
-            authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectName)
-            return delegateProjectService.createGroup(projectName, body, authToken)
+            return delegateProjectService.createGroup(projectName, body)
         }
 
         suspend fun deleteGroup(
             projectName: String,
             groupName: String,
             unlinkSubjects: Boolean,
-            authToken: String?,
         ): Pair<Int, String> {
-            projectService.ensureProject(projectName)
-            return delegateProjectService.deleteGroup(projectName, groupName, unlinkSubjects, authToken)
+            return delegateProjectService.deleteGroup(projectName, groupName, unlinkSubjects)
         }
 
-        suspend fun getStudyConfig(
-            projectId: String,
-            authToken: String?,
-        ): String = configService.getStudyConfig(projectId, authToken)
+        suspend fun getStudyConfig(projectId: String): String = configService.getStudyConfig(projectId)
 
-        suspend fun getProtocol(
-            projectId: String,
-            authToken: String?,
-        ): String = configService.getProtocol(projectId, authToken)
+        suspend fun getProtocol(projectId: String): String = configService.getProtocol(projectId)
 
-        suspend fun getEnrolmentSource(
-            projectId: String,
-            authToken: String?,
-        ): String = configService.getEnrolmentSource(projectId, authToken)
+        suspend fun getEnrolmentSource(projectId: String): String = configService.getEnrolmentSource(projectId)
 
-        suspend fun getEnrolmentLanding(
-            projectId: String,
-            authToken: String?,
-        ): String = configService.getEnrolmentLanding(projectId, authToken)
+        suspend fun getEnrolmentLanding(projectId: String): String = configService.getEnrolmentLanding(projectId)
 
-        suspend fun getEnrolmentProtocol(
-            projectId: String,
-            authToken: String?,
-        ): String = configService.getEnrolmentProtocol(projectId, authToken)
+        suspend fun getEnrolmentProtocol(projectId: String): String = configService.getEnrolmentProtocol(projectId)
 
-        suspend fun getQuestionnaires(
-            projectId: String,
-            authToken: String?,
-        ): String = configService.getQuestionnaires(projectId, authToken)
+        suspend fun getQuestionnaires(projectId: String): String = configService.getQuestionnaires(projectId)
 
         suspend fun getQuestionnaire(
             projectId: String,
             questionnaireId: String,
-            authToken: String?,
-        ): String = configService.getQuestionnaire(projectId, questionnaireId, authToken)
+        ): String = configService.getQuestionnaire(projectId, questionnaireId)
 
         suspend fun updateStudyConfig(
             projectId: String,
             body: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.updateStudyConfig(projectId, body, authToken)
+        ): Pair<Int, String> = configService.updateStudyConfig(projectId, body)
 
         suspend fun updateQuestionnaires(
             projectId: String,
             body: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.updateQuestionnaires(projectId, body, authToken)
+        ): Pair<Int, String> = configService.updateQuestionnaires(projectId, body)
 
         suspend fun createQuestionnaire(
             projectId: String,
             body: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.createQuestionnaire(projectId, body, authToken)
+        ): Pair<Int, String> = configService.createQuestionnaire(projectId, body)
 
         suspend fun updateQuestionnaire(
             projectId: String,
             questionnaireId: String,
             body: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.updateQuestionnaire(projectId, questionnaireId, body, authToken)
+        ): Pair<Int, String> = configService.updateQuestionnaire(projectId, questionnaireId, body)
 
         suspend fun deleteQuestionnaire(
             projectId: String,
             questionnaireId: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.deleteQuestionnaire(projectId, questionnaireId, authToken)
+        ): Pair<Int, String> = configService.deleteQuestionnaire(projectId, questionnaireId)
 
         suspend fun updateProtocolSource(
             projectId: String,
             body: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.updateProtocolSource(projectId, body, authToken)
+        ): Pair<Int, String> = configService.updateProtocolSource(projectId, body)
 
         suspend fun updateProtocolBody(
             projectId: String,
             body: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.updateProtocolBody(projectId, body, authToken)
+        ): Pair<Int, String> = configService.updateProtocolBody(projectId, body)
 
         suspend fun updateEnrolmentSource(
             projectId: String,
             body: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.updateEnrolmentSource(projectId, body, authToken)
+        ): Pair<Int, String> = configService.updateEnrolmentSource(projectId, body)
 
         suspend fun updateEnrolmentLandingBody(
             projectId: String,
             body: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.updateEnrolmentLandingBody(projectId, body, authToken)
+        ): Pair<Int, String> = configService.updateEnrolmentLandingBody(projectId, body)
 
         suspend fun updateEnrolmentProtocolBody(
             projectId: String,
             body: String,
-            authToken: String?,
-        ): Pair<Int, String> = configService.updateEnrolmentProtocolBody(projectId, body, authToken)
+        ): Pair<Int, String> = configService.updateEnrolmentProtocolBody(projectId, body)
 
         suspend fun getSourceCatalog(): String = dataSourcesService.getSourceCatalog()
 

@@ -1,0 +1,9 @@
+baseUri: "http://0.0.0.0:8080/"
+gateway: {jwksUrl: "http://oathkeeper-api:4456/.well-known/jwks.json", issuer: "http://oathkeeper-api:4456/", audience: delegate-api}
+keto: {readUrl: "http://keto-read:4466"}
+managementPortal: {url: "http://management-portal:8080/managementportal", clientId: delegate-api, clientSecret: e2e-secret, tokenEndpoint: "http://hydra-public:4444/oauth2/token"}
+userService: {baseUrl: "http://oathkeeper-proxy:4455/user-service"}
+participantService: {baseUrl: "http://oathkeeper-proxy:4455/user-service"}
+projectService: {baseUrl: "http://oathkeeper-proxy:4455/project-service"}
+configService: {baseUrl: "http://oathkeeper-proxy:4455/config-service"}
+dataSourcesService: {baseUrl: "http://oathkeeper-proxy:4455/data-sources-service"}

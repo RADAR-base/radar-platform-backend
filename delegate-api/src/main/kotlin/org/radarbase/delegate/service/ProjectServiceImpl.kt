@@ -14,70 +14,62 @@ class ProjectServiceImpl
     constructor(
         private val httpClient: HttpClientService,
         private val config: DelegateConfig,
+        private val credentials: ClientCredentials,
     ) : ProjectService {
         private val logger = LoggerFactory.getLogger(ProjectServiceImpl::class.java)
         private val baseUrl = config.projectService.baseUrl
 
-        override suspend fun getProjects(authToken: String?): List<Project> {
+        /** delegate-api calls this service through Oathkeeper as itself (client credentials), after its own Keto check. */
+        private suspend fun token() = credentials.serviceToken()
+
+        override suspend fun getProjects(): List<Project> {
             logger.debug("Fetching all projects")
-            return httpClient.getJson("$baseUrl/projects", authToken)
+            return httpClient.getJson("$baseUrl/projects", token())
         }
 
-        override suspend fun getProject(
-            projectId: String,
-            authToken: String?,
-        ): Project? {
+        override suspend fun getProject(projectId: String): Project? {
             logger.debug("Fetching project $projectId")
-            return httpClient.getJson("$baseUrl/projects/$projectId", authToken)
+            return httpClient.getJson("$baseUrl/projects/${pathSegment(projectId)}", token())
         }
 
-        override suspend fun getProjectParticipants(
-            projectId: String,
-            authToken: String?,
-        ): List<ProjectParticipant> {
+        override suspend fun getProjectParticipants(projectId: String): List<ProjectParticipant> {
             logger.debug("Fetching participants for project $projectId")
-            return httpClient.getJson("$baseUrl/projects/$projectId/participants", authToken)
+            return httpClient.getJson("$baseUrl/projects/${pathSegment(projectId)}/participants", token())
         }
 
         override suspend fun getProjectParticipant(
             projectId: String,
             participantId: String,
-            authToken: String?,
         ): ProjectParticipant? {
             logger.debug("Fetching participant $participantId for project $projectId")
-            return httpClient.getJson("$baseUrl/projects/$projectId/participants/$participantId", authToken)
+            return httpClient.getJson("$baseUrl/projects/${pathSegment(projectId)}/participants/${pathSegment(participantId)}", token())
         }
 
-        override suspend fun listGroups(
-            projectName: String,
-            authToken: String?,
-        ): List<Group> {
+        override suspend fun listGroups(projectName: String): List<Group> {
             logger.debug("Listing groups for project $projectName")
-            return httpClient.getJson("$baseUrl/projects/$projectName/groups", authToken)
+            return httpClient.getJson("$baseUrl/projects/${pathSegment(projectName)}/groups", token())
         }
 
         override suspend fun createGroup(
             projectName: String,
             body: String,
-            authToken: String?,
         ): Pair<Int, String> {
             logger.debug("Creating group for project $projectName")
-            return httpClient.postWithBody("$baseUrl/projects/$projectName/groups", body, authToken)
+            return httpClient.postWithBody("$baseUrl/projects/${pathSegment(projectName)}/groups", body, token())
         }
 
         override suspend fun deleteGroup(
             projectName: String,
             groupName: String,
             unlinkSubjects: Boolean,
-            authToken: String?,
         ): Pair<Int, String> {
             logger.debug("Deleting group $groupName for project $projectName")
             val url =
                 if (unlinkSubjects) {
-                    "$baseUrl/projects/$projectName/groups/$groupName?unlinkSubjects=true"
+                    "$baseUrl/projects/${pathSegment(projectName)}/groups/${pathSegment(groupName)}?unlinkSubjects=true"
                 } else {
-                    "$baseUrl/projects/$projectName/groups/$groupName"
+                    "$baseUrl/projects/${pathSegment(projectName)}/groups/${pathSegment(groupName)}"
                 }
-            return httpClient.delete(url, authToken)
+            return httpClient.delete(url, token())
         }
     }

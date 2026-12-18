@@ -79,40 +79,28 @@ class ProjectServiceImpl
                     ),
             )
 
-        override suspend fun getProjects(authToken: String?): List<Project> =
-            radarProjectClient.getProjects(authToken).map { it.toProject() }
+        override suspend fun getProjects(): List<Project> = radarProjectClient.getProjects().map { it.toProject() }
 
-        override suspend fun getProject(
-            projectId: Long,
-            authToken: String?,
-        ): Project? = radarProjectClient.getProject(projectId, authToken)?.toProject()
+        override suspend fun getProject(projectId: Long): Project? = radarProjectClient.getProject(projectId)?.toProject()
 
-        override suspend fun getProjectParticipants(
-            projectId: Long,
-            authToken: String?,
-        ): List<ProjectParticipant> = radarProjectClient.getProjectParticipants(projectId, authToken)
+        override suspend fun getProjectParticipants(projectId: Long): List<ProjectParticipant> =
+            radarProjectClient.getProjectParticipants(projectId)
 
         override suspend fun getProjectParticipant(
             projectId: Long,
             participantId: String,
-            authToken: String?,
-        ): ProjectParticipant? = radarProjectClient.getProjectParticipant(projectId, participantId, authToken)
+        ): ProjectParticipant? = radarProjectClient.getProjectParticipant(projectId, participantId)
 
-        override suspend fun listGroups(
-            projectName: String,
-            authToken: String?,
-        ): List<Group> = radarProjectClient.listGroups(projectName, authToken)
+        override suspend fun listGroups(projectName: String): List<Group> = radarProjectClient.listGroups(projectName)
 
         override suspend fun createGroup(
             projectName: String,
             request: CreateGroupRequest,
-            authToken: String?,
-        ): Group? = radarProjectClient.createGroup(projectName, request, authToken)
+        ): Group = radarProjectClient.createGroup(projectName, request)
 
         override suspend fun deleteGroup(
             projectName: String,
             groupName: String,
             unlinkSubjects: Boolean,
-            authToken: String?,
-        ): Boolean = radarProjectClient.deleteGroup(projectName, groupName, unlinkSubjects, authToken)
+        ) = radarProjectClient.deleteGroup(projectName, groupName, unlinkSubjects)
     }

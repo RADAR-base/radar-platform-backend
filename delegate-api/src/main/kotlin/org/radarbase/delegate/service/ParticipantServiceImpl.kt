@@ -22,7 +22,7 @@ class ParticipantServiceImpl
         ): List<Participant> {
             logger.debug("Fetching participants for project $projectId")
             val url =
-                "$baseUrl/project/$projectId/participants"
+                "$baseUrl/project/${pathSegment(projectId)}/participants"
             return httpClient.getJson(url, authToken)
         }
 
@@ -32,7 +32,7 @@ class ParticipantServiceImpl
             authToken: String?,
         ): Participant? {
             logger.debug("Fetching participant $participantId for project $projectId")
-            return httpClient.getJson("$baseUrl/project/$projectId/participants/$participantId", authToken)
+            return httpClient.getJson("$baseUrl/project/${pathSegment(projectId)}/participants/${pathSegment(participantId)}", authToken)
         }
 
         override suspend fun createParticipant(
@@ -41,7 +41,7 @@ class ParticipantServiceImpl
             authToken: String?,
         ): Pair<Int, String> {
             logger.debug("Creating participant for project $projectId")
-            return httpClient.postWithBody("$baseUrl/project/$projectId/participants", body, authToken)
+            return httpClient.postWithBody("$baseUrl/project/${pathSegment(projectId)}/participants", body, authToken)
         }
 
         override suspend fun updateParticipant(
@@ -51,6 +51,10 @@ class ParticipantServiceImpl
             authToken: String?,
         ): Pair<Int, String> {
             logger.debug("Updating participant $participantId for project $projectId")
-            return httpClient.putWithBody("$baseUrl/project/$projectId/participants/$participantId", body, authToken)
+            return httpClient.putWithBody(
+                "$baseUrl/project/${pathSegment(projectId)}/participants/${pathSegment(participantId)}",
+                body,
+                authToken,
+            )
         }
     }

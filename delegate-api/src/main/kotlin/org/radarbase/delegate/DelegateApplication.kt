@@ -9,8 +9,6 @@ import java.net.URI
 
 class DelegateApplication {
     companion object {
-        private const val BASE_URI = "http://0.0.0.0:8080/"
-
         @JvmStatic
         fun main(args: Array<String>) {
             val config = ConfigLoader.loadConfig<DelegateConfig>("config.yaml", args)
@@ -20,7 +18,7 @@ class DelegateApplication {
 
             val server: HttpServer =
                 GrizzlyHttpServerFactory
-                    .createHttpServer(URI.create(BASE_URI), resourceConfig)
+                    .createHttpServer(URI.create(config.baseUri), resourceConfig)
 
             Runtime.getRuntime().addShutdownHook(
                 Thread {

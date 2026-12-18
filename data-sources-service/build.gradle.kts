@@ -17,6 +17,9 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {
 }
 
 dependencies {
+    // Oathkeeper id_token and the allowed service clients (R75)
+    implementation(project(":gateway-auth"))
+    testImplementation(testFixtures(project(":gateway-auth")))
     // Add any data-sources-service specific dependencies here
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.0")
 

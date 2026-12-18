@@ -2,6 +2,7 @@ package org.radarbase.datasources.config
 
 import jakarta.inject.Singleton
 import kotlinx.serialization.Serializable
+import org.radarbase.gatewayauth.InternalGatewayConfig
 import java.net.URI
 
 @Singleton
@@ -12,6 +13,7 @@ data class DataSourcesServiceConfig(
     val managementPortal: ManagementPortalConfig = ManagementPortalConfig(),
     val restSources: RestSourcesConfig = RestSourcesConfig(),
     val sources: List<DeviceConfig> = emptyList(),
+    val gateway: InternalGatewayConfig = InternalGatewayConfig(audience = "data-sources-service"),
 ) {
     /**
      * Device/source type definition. id: kebab-case; category: mobile | wearable | sensor | iot;
@@ -58,7 +60,7 @@ data class DataSourcesServiceConfig(
     }
 
     data class RestSourcesConfig(
-        val baseUrl: String = "http://rest-sources-backend:8080/rest-sources/backend",
+        val baseUrl: String = "http://radar-rest-sources-backend:8080/rest-sources/backend",
         val timeoutSeconds: Long = 5,
         val maxRetries: Int = 3,
         val endpoints: RestSourcesEndpoints = RestSourcesEndpoints(),
@@ -74,5 +76,10 @@ data class DataSourcesServiceConfig(
             URI(managementPortal.baseUrl).host != null,
         ) { "Invalid managementPortalBaseUrl: ${managementPortal.baseUrl}" }
         check(URI(restSources.baseUrl).host != null) { "Invalid restSourcesBaseUrl: ${restSources.baseUrl}" }
+        gateway.validate()
+        // No committed defaults (R76): the deployment sets the service's own Hydra client.
+        check(serviceAuth.clientId.isNotBlank() && serviceAuth.clientSecret.isNotBlank() && serviceAuth.tokenEndpoint.isNotBlank()) {
+            "serviceAuth.clientId, clientSecret and tokenEndpoint are required"
+        }
     }
 }

@@ -1,18 +1,25 @@
 package org.radarbase.project.client
 
 import io.ktor.client.call.body
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.request.url
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLParameter
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
+import jakarta.ws.rs.ClientErrorException
+import jakarta.ws.rs.ServiceUnavailableException
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -24,208 +31,140 @@ import org.radarbase.project.model.RadarProject
 import org.radarbase.project.service.ServiceTokenProvider
 import org.slf4j.LoggerFactory
 
+/**
+ * Management Portal, called as project-service itself (client credentials), never with the caller's token (R75).
+ * Ids are one encoded path segment each (R76). MP's 400/403/404/409 are passed on; anything else, an unreachable MP
+ * or a body that is not the expected JSON is 503: an error is never returned as data. Logs carry no ids or bodies.
+ */
 @Singleton
 class RadarProjectClient
     @Inject
     constructor(
-        private val config: ProjectServiceConfiguration,
+        config: ProjectServiceConfiguration,
         ktorClientFactory: KtorClientFactory,
         private val serviceTokenProvider: ServiceTokenProvider,
     ) {
         private val logger = LoggerFactory.getLogger(RadarProjectClient::class.java)
-        private val radarConfig = config.radar
+        private val baseUrl = config.radar.baseUrl.trimEnd('/')
 
         private val client =
             ktorClientFactory.createClient(
-                baseUrl = radarConfig.baseUrl,
-                timeoutSeconds = radarConfig.timeout,
-                maxRetriesCount = radarConfig.maxRetries.toInt(),
+                baseUrl = baseUrl,
+                timeoutSeconds = config.radar.timeout,
+                maxRetriesCount = config.radar.maxRetries,
             )
 
-        suspend fun checkHealth(): Boolean {
-            logger.debug("Checking Radar health")
-            return try {
-                val response =
-                    client
-                        .get {
-                            url("${radarConfig.baseUrl}/management/health")
-                            header("Accept", "application/json")
-                        }.body<String>()
-
-                Json
-                    .parseToJsonElement(response)
-                    .jsonObject["status"]
-                    ?.jsonPrimitive
-                    ?.content == "UP"
+        suspend fun checkHealth(): Boolean =
+            try {
+                val response = client.get { url("$baseUrl/management/health") }
+                response.status.value in 200..299 &&
+                    Json.parseToJsonElement(response.bodyAsText()).jsonObject["status"]?.jsonPrimitive?.content == "UP"
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                logger.error("Failed to check Radar health", e)
+                logger.warn("mp_health_failed error={}", e.javaClass.simpleName)
                 false
             }
-        }
 
-        suspend fun getProjects(authToken: String? = null): List<RadarProject> {
-            logger.info("Fetching all projects from RADAR")
-            return try {
-                val token = authToken ?: serviceTokenProvider.getToken()
-                client
-                    .get {
-                        url("${radarConfig.baseUrl}/projects")
-                        header(HttpHeaders.Authorization, "Bearer $token")
-                    }.body()
-            } catch (e: Exception) {
-                logger.error("Failed to fetch projects from RADAR", e)
-                emptyList()
-            }
-        }
+        suspend fun getProjects(): List<RadarProject> = call { client.get { mp("projects") } }.parse()
 
-        suspend fun getProject(
-            projectId: Long,
-            authToken: String? = null,
-        ): RadarProject? {
-            logger.debug("Fetching project $projectId from RADAR")
-            return try {
-                val token = authToken ?: serviceTokenProvider.getToken()
-                client
-                    .get {
-                        url("${radarConfig.baseUrl}/projects/$projectId")
-                        header(HttpHeaders.Authorization, "Bearer $token")
-                    }.body()
-            } catch (e: Exception) {
-                logger.error("Failed to fetch project $projectId from RADAR", e)
-                null
-            }
-        }
+        /** @return null when MP does not know the project. */
+        suspend fun getProject(projectId: Long): RadarProject? =
+            orNull { call { client.get { mp("projects", projectId.toString()) } }.parse() }
 
-        suspend fun getProjectParticipants(
-            projectId: Long,
-            authToken: String? = null,
-        ): List<ProjectParticipant> {
-            logger.debug("Fetching participants for project $projectId from RADAR")
-            return try {
-                val token = authToken ?: serviceTokenProvider.getToken()
-                client
-                    .get {
-                        url("${radarConfig.baseUrl}/projects/$projectId/participants")
-                        header(HttpHeaders.Authorization, "Bearer $token")
-                    }.body()
-            } catch (e: Exception) {
-                logger.error("Failed to fetch participants for project $projectId from RADAR", e)
-                emptyList()
-            }
-        }
+        suspend fun getProjectParticipants(projectId: Long): List<ProjectParticipant> =
+            call { client.get { mp("projects", projectId.toString(), "participants") } }.parse()
 
+        /** @return null when MP does not know the participant in that project. */
         suspend fun getProjectParticipant(
             projectId: Long,
             participantId: String,
-            authToken: String? = null,
-        ): ProjectParticipant? {
-            logger.debug("Fetching participant $participantId for project $projectId from RADAR")
-            return try {
-                val token = authToken ?: serviceTokenProvider.getToken()
-                client
-                    .get {
-                        url("${radarConfig.baseUrl}/projects/$projectId/participants/$participantId")
-                        header(HttpHeaders.Authorization, "Bearer $token")
-                    }.body()
-            } catch (e: Exception) {
-                logger.error(
-                    "Failed to fetch participant $participantId for project $projectId from RADAR",
-                    e,
-                )
-                null
+        ): ProjectParticipant? =
+            orNull {
+                call {
+                    client.get {
+                        mp(
+                            "projects",
+                            projectId.toString(),
+                            "participants",
+                            participantId,
+                        )
+                    }
+                }.parse()
             }
-        }
 
-        private fun groupsUrl(projectName: String) = "${radarConfig.baseUrl}/projects/$projectName/groups"
+        suspend fun listGroups(projectName: String): List<Group> = call { client.get { mp("projects", projectName, "groups") } }.parse()
 
-        /**
-         * List groups for a project (Management Portal API).
-         * @param projectName project name (e.g. "paprka")
-         */
-        suspend fun listGroups(
-            projectName: String,
-            authToken: String? = null,
-        ): List<Group> {
-            logger.debug("Listing groups for project $projectName from RADAR")
-            return try {
-                val token = authToken ?: serviceTokenProvider.getToken()
-                client
-                    .get {
-                        url(groupsUrl(projectName))
-                        header(HttpHeaders.Authorization, "Bearer $token")
-                    }.body()
-            } catch (e: Exception) {
-                logger.error("Failed to list groups for project $projectName from RADAR", e)
-                emptyList()
-            }
-        }
-
-        /**
-         * Create a group (Management Portal API).
-         * @param projectName project name
-         * @param request body with "name": group name
-         * @return created group or null on failure
-         */
         suspend fun createGroup(
             projectName: String,
             request: CreateGroupRequest,
-            authToken: String? = null,
-        ): Group? {
-            logger.debug("Creating group ${request.name} for project $projectName in RADAR")
-            return try {
-                val token = authToken ?: serviceTokenProvider.getToken()
-                val response =
-                    client.post {
-                        url(groupsUrl(projectName))
-                        header(HttpHeaders.Authorization, "Bearer $token")
-                        contentType(ContentType.Application.Json)
-                        setBody(request)
-                    }
-                response.bodyAsText() // consume body; MP may return 201 with empty/different body
-                if (response.status.value in 200..299) Group(name = request.name) else null
-            } catch (e: Exception) {
-                logger.error(
-                    "Failed to create group ${request.name} for project $projectName in RADAR",
-                    e,
-                )
-                null
+        ): Group {
+            call {
+                client.post {
+                    mp("projects", projectName, "groups")
+                    contentType(ContentType.Application.Json)
+                    setBody(request)
+                }
             }
+            return Group(name = request.name)
         }
 
-        /**
-         * Delete a group (Management Portal API).
-         * @param projectName project name
-         * @param groupName group name
-         * @param unlinkSubjects if true, unlink subjects from the group before deleting
-         * @return true if delete succeeded (2xx)
-         */
         suspend fun deleteGroup(
             projectName: String,
             groupName: String,
             unlinkSubjects: Boolean = false,
-            authToken: String? = null,
-        ): Boolean {
-            logger.debug("Deleting group $groupName for project $projectName in RADAR")
-            return try {
-                val token = authToken ?: serviceTokenProvider.getToken()
-                val deleteUrl =
-                    if (unlinkSubjects) {
-                        "${groupsUrl(projectName)}/$groupName?unlinkSubjects=true"
-                    } else {
-                        "${groupsUrl(projectName)}/$groupName"
-                    }
-                val response =
-                    client.delete {
-                        url(deleteUrl)
-                        header(HttpHeaders.Authorization, "Bearer $token")
-                    }
-                response.status.value in 200..299
-            } catch (e: Exception) {
-                logger.error(
-                    "Failed to delete group $groupName for project $projectName in RADAR",
-                    e,
-                )
-                false
+        ) {
+            call {
+                client.delete {
+                    mp("projects", projectName, "groups", groupName)
+                    if (unlinkSubjects) parameter("unlinkSubjects", "true")
+                }
             }
+        }
+
+        private suspend fun HttpRequestBuilder.mp(vararg segments: String) {
+            url(segments.joinToString("/", prefix = "$baseUrl/") { it.encodeURLParameter(spaceToPlus = false) })
+            header(HttpHeaders.Authorization, "Bearer ${serviceTokenProvider.getToken()}")
+        }
+
+        private suspend fun call(request: suspend () -> HttpResponse): HttpResponse {
+            val response =
+                try {
+                    request()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw unavailable(e.javaClass.simpleName)
+                }
+            return when (val status = response.status.value) {
+                in 200..299 -> response
+                in PASSED_ON -> throw ClientErrorException(status)
+                else -> throw unavailable("status=$status")
+            }
+        }
+
+        private suspend inline fun <reified T> HttpResponse.parse(): T =
+            try {
+                body()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw unavailable("unexpected_body")
+            }
+
+        private inline fun <T> orNull(block: () -> T): T? =
+            try {
+                block()
+            } catch (e: ClientErrorException) {
+                if (e.response.status == 404) null else throw e
+            }
+
+        private fun unavailable(reason: String): ServiceUnavailableException {
+            logger.warn("mp_call_failed {}", reason)
+            return ServiceUnavailableException()
+        }
+
+        private companion object {
+            val PASSED_ON = setOf(400, 403, 404, 409)
         }
     }

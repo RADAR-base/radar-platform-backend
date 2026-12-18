@@ -1,6 +1,13 @@
 server:
   baseUri: "http://0.0.0.0:8083"
 
+# Oathkeeper id_token mutator: only delegate-api's client may call (R75); health is public
+gateway:
+  jwksUrl: "http://radar-oathkeeper-api:4456/.well-known/jwks.json"
+  issuer: "http://radar-oathkeeper-api:4456/"
+  audience: "config-service"
+  clients: ["delegate-api"]
+
 logging:
   level: "INFO"
   file: "logs/config-service.log"

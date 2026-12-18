@@ -14,7 +14,10 @@ data class UpdateUserRequest(
     val attributes: Map<String, String>? = null,
     val dateOfBirth: String? = null,
     val personName: String? = null,
-    val state: String? = null, // Kratos state (active, inactive, etc.)
-    val traits: KratosTraits? = null, // For updating Kratos traits
-    val metadataPublic: KratosMetadataPublic? = null, // For updating Kratos public metadata
+    // Kratos state (active, inactive, etc.)
+    val state: String? = null,
+    // Replaces the Kratos traits; traits.projects must be unchanged (else 400)
+    val traits: KratosTraits? = null,
+    // Always rejected (400): MP is the only writer of metadata_public
+    val metadataPublic: KratosMetadataPublic? = null,
 )

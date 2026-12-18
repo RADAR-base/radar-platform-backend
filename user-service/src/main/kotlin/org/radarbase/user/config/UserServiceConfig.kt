@@ -12,16 +12,46 @@ data class UserServiceConfig(
     val kratos: KratosConfig = KratosConfig(),
     val managementPortal: ManagementPortalConfig = ManagementPortalConfig(),
     val logging: LoggingConfig = LoggingConfig(),
+    val gateway: GatewayConfig = GatewayConfig(),
+    val keto: KetoConfig = KetoConfig(),
+    /**
+     * Hydra client ids allowed to call the internal routes as a service (client-credentials tokens).
+     * Empty: no service may call. Overridden by `USER_SERVICE_SERVICE_CLIENTS` (comma-separated).
+     */
+    val serviceClients: List<String> = listOf("delegate-api"),
 ) {
+    fun withEnv(env: Map<String, String> = System.getenv()): UserServiceConfig =
+        env["USER_SERVICE_SERVICE_CLIENTS"]
+            ?.let { value -> copy(serviceClients = value.split(',').map { it.trim() }.filter { it.isNotEmpty() }) }
+            ?: this
+
     val resourceConfig: Class<out EnhancerFactory> = UserJwtEnhancerFactory::class.java
 
     fun validate() {
+        // No committed defaults (R76): the deployment sets user-service's own Hydra client.
+        check(serviceAuth.clientId.isNotBlank() && serviceAuth.clientSecret.isNotBlank() && serviceAuth.tokenEndpoint.isNotBlank()) {
+            "serviceAuth.clientId, clientSecret and tokenEndpoint are required"
+        }
         check(URI(server.baseUri).host != null) { "Invalid baseUri: ${server.baseUri}" }
         check(URI(kratos.baseUrl).host != null) { "Invalid kratosBaseUrl: ${kratos.baseUrl}" }
         check(
             URI(managementPortal.baseUrl).host != null,
         ) { "Invalid managementPortalBaseUrl: ${managementPortal.baseUrl}" }
+        check(URI(gateway.jwksUrl).host != null) { "Invalid gateway.jwksUrl: ${gateway.jwksUrl}" }
+        check(gateway.issuer.isNotBlank() && gateway.audience.isNotBlank()) { "gateway.issuer and gateway.audience are required" }
+        check(URI(keto.readUrl).host != null) { "Invalid keto.readUrl: ${keto.readUrl}" }
     }
+
+    /** Oathkeeper's `id_token` mutator: its JWKS, issuer and the audience it signs for this service. */
+    data class GatewayConfig(
+        val jwksUrl: String = "",
+        val issuer: String = "",
+        val audience: String = "user-service",
+    )
+
+    data class KetoConfig(
+        val readUrl: String = "http://radar-keto-read:4466",
+    )
 
     data class ServerConfig(
         val baseUri: String = "http://0.0.0.0:8081",
@@ -30,19 +60,20 @@ data class UserServiceConfig(
     )
 
     class RequestTimeout(
-        val seconds: Long = 5000,
+        val seconds: Long = 60,
     )
 
     data class KratosConfig(
-        val baseUrl: String = "http://kratos:4434",
+        val baseUrl: String = "http://radar-kratos-admin",
+        // At most 5 s and 1 retry (GETs only), whatever is set here (R47).
         val timeoutSeconds: Long = 5,
-        val maxRetries: Int = 3,
+        val maxRetries: Int = 1,
         val endpoints: KratosEndpoints = KratosEndpoints(),
     ) {
         data class KratosEndpoints(
-            val identities: String = "/admin/kratos/identities",
-            val identity: String = "/admin/kratos/identities/{id}",
-            val health: String = "/kratos/health/ready",
+            val identities: String = "/admin/identities",
+            val identity: String = "/admin/identities/{id}",
+            val health: String = "/admin/health/ready",
             /**
              * API (non-browser) recovery flow init endpoint.
              * For deployments that are reverse-proxied under `/kratos`, this default should work.
@@ -57,12 +88,18 @@ data class UserServiceConfig(
 
     data class ManagementPortalConfig(
         val baseUrl: String = "http://management-portal:8080",
+        // At most 5 s and 1 retry (GETs only), whatever is set here (R47).
         val timeoutSeconds: Long = 5,
-        val maxRetries: Int = 3,
+        val maxRetries: Int = 1,
         val endpoints: ManagementPortalEndpoints = ManagementPortalEndpoints(),
     ) {
         data class ManagementPortalEndpoints(
             val users: String = "/api/projects/{projectId}/users",
+            /**
+             * Where researchers are created: upstream MP's `POST /api/users` (R48). The deployed MP fork's
+             * per-project endpoint is `/api/projects/{projectId}/users`.
+             */
+            val createUser: String = "/api/users",
             val participants: String = "/api/projects/{projectId}/subjects",
             val participant: String = "/api/subjects",
             /**
