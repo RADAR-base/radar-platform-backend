@@ -8,13 +8,15 @@ import java.util.concurrent.Executors
 
 /**
  * A downstream (MP, Hydra's token endpoint, ...) for the services' tests. [seen] records
- * `"<METHOD> <raw path> <Authorization>"` of every request but token requests; `/oauth2/token` issues `svc-token`.
+ * `"<METHOD> <raw path> <Authorization>"` of every request but token requests, and [requests] their query and body;
+ * `/oauth2/token` issues `svc-token`.
  */
 class StubHttp(
     private val respond: (method: String, rawPath: String) -> Pair<Int, String>,
 ) : AutoCloseable {
     val seen: MutableList<String> = Collections.synchronizedList(mutableListOf())
     val tokenForms: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
     private val executor: ExecutorService = Executors.newCachedThreadPool()
     private val server =
         HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -27,6 +29,13 @@ class StubHttp(
                         200 to """{"access_token":"svc-token","token_type":"Bearer","expires_in":3600,"scope":""}"""
                     } else {
                         seen += "${exchange.requestMethod} $path ${exchange.requestHeaders.getFirst("Authorization")}"
+                        requests +=
+                            Request(
+                                exchange.requestMethod,
+                                path,
+                                exchange.requestURI.rawQuery,
+                                exchange.requestBody.readAllBytes().decodeToString(),
+                            )
                         respond(exchange.requestMethod, path)
                     }
                 val bytes = body.toByteArray()
@@ -43,6 +52,13 @@ class StubHttp(
         server.stop(0)
         executor.shutdownNow()
     }
+
+    data class Request(
+        val method: String,
+        val path: String,
+        val query: String?,
+        val body: String,
+    )
 
     companion object {
         const val TOKEN_PATH = "/oauth2/token"

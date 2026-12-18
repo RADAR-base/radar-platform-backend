@@ -4,9 +4,13 @@ import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import org.radarbase.project.client.RadarProjectClient
 import org.radarbase.project.model.CreateGroupRequest
+import org.radarbase.project.model.CreateOrganizationRequest
+import org.radarbase.project.model.CreateProjectRequest
 import org.radarbase.project.model.Group
+import org.radarbase.project.model.ParticipantCount
 import org.radarbase.project.model.Project
 import org.radarbase.project.model.ProjectParticipant
+import org.radarbase.project.model.ProjectSummary
 import org.radarbase.project.model.RadarProject
 
 @Singleton
@@ -103,4 +107,18 @@ class ProjectServiceImpl
             groupName: String,
             unlinkSubjects: Boolean,
         ) = radarProjectClient.deleteGroup(projectName, groupName, unlinkSubjects)
+
+        override suspend fun createOrganization(request: CreateOrganizationRequest) = radarProjectClient.createOrganization(request)
+
+        override suspend fun createProject(request: CreateProjectRequest) = radarProjectClient.createProject(request)
+
+        override suspend fun getProjectByName(projectName: String): ProjectSummary? = radarProjectClient.getProjectByName(projectName)
+
+        override suspend fun updateProjectStatus(
+            projectName: String,
+            status: String,
+        ): Boolean = radarProjectClient.updateProjectStatus(projectName, status)
+
+        override suspend fun countActiveParticipants(projectName: String): ParticipantCount =
+            ParticipantCount(radarProjectClient.countActiveParticipants(projectName))
     }
