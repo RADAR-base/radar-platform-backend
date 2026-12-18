@@ -74,6 +74,9 @@ interface UserService {
     /** An account with no project or roles; 409 when its login or email is taken. */
     suspend fun createAccount(account: NewAccount): RadarAccount
 
+    /** The MP accounts whose email is exactly [email]. */
+    suspend fun findAccountsByEmail(email: String): List<RadarAccount>
+
     /** The MP account linked to Kratos identity [identityId], or null. */
     suspend fun findAccountByIdentity(identityId: String): RadarAccount?
 }

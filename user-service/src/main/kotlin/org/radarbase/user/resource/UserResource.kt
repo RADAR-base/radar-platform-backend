@@ -12,6 +12,7 @@ import jakarta.ws.rs.PUT
 import jakarta.ws.rs.Path
 import jakarta.ws.rs.PathParam
 import jakarta.ws.rs.Produces
+import jakarta.ws.rs.QueryParam
 import jakarta.ws.rs.container.AsyncResponse
 import jakarta.ws.rs.container.ContainerRequestContext
 import jakarta.ws.rs.container.Suspended
@@ -138,6 +139,19 @@ class UserResource
             requireListedService(identity)
             if (account.login.isBlank() || account.email.isBlank()) throw BadRequestException()
             Response.status(Response.Status.CREATED).entity(userService.createAccount(account)).build()
+        }
+
+        /** Listed service clients only: the accounts whose email is exactly [email]. */
+        @GET
+        @Path("/users")
+        fun getAccountsByEmail(
+            @QueryParam("email") email: String?,
+            @Context context: ContainerRequestContext,
+            @Suspended asyncResponse: AsyncResponse,
+        ) = run(context, asyncResponse) { identity ->
+            requireListedService(identity)
+            if (email.isNullOrBlank()) throw BadRequestException()
+            userService.findAccountsByEmail(email)
         }
 
         /** Listed service clients only: the account linked to a Kratos identity. */

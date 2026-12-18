@@ -238,6 +238,10 @@ class UserServiceImpl
 
         override suspend fun createAccount(account: NewAccount): RadarAccount = radarClient.createAccount(account.login, account.email)
 
+        // MP's email filter is a LIKE, so keep only exact matches.
+        override suspend fun findAccountsByEmail(email: String): List<RadarAccount> =
+            radarClient.findAccountsByEmail(email).filter { it.email.equals(email, ignoreCase = true) }
+
         override suspend fun findAccountByIdentity(identityId: String): RadarAccount? {
             val email = kratosClient.getIdentity(identityId)?.traits?.email ?: return null
             return radarClient.findAccountsByEmail(email).firstOrNull { it.identity == identityId }

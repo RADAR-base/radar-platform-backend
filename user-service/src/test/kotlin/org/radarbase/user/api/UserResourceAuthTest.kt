@@ -624,6 +624,30 @@ class UserResourceAuthTest {
     }
 
     @Test
+    fun accounts_by_email_are_exact_matches_for_listed_services() {
+        val svc = jwks.service("delegate-api")
+        // MP's email filter is a LIKE: a_b@x.org also matches aXb@x.org.
+        coEvery { radar.findAccountsByEmail("a_b@x.org") } returns
+            listOf(RadarAccount("near", "aXb@x.org", "k-near"), RadarAccount("saas-abc", "a_b@x.org", null))
+        val found = byEmail("a_b@x.org", svc)
+        assertEquals(200, found.status)
+        val logins =
+            Json.parseToJsonElement(found.readEntity(String::class.java)).jsonArray.map {
+                it.jsonObject.getValue("login").jsonPrimitive.content
+            }
+        assertEquals(listOf("saas-abc"), logins)
+        assertEquals(400, byEmail(" ", svc).status)
+        for (caller in listOf(jwks.user("alice"), jwks.service("rogue-client"))) assertEquals(403, byEmail("a_b@x.org", caller).status)
+    }
+
+    private fun byEmail(
+        email: String,
+        authorization: String?,
+    ): Response =
+        app.target("user-service/users").queryParam("email", email).request()
+            .apply { authorization?.let { header(HttpHeaders.AUTHORIZATION, it) } }.get()
+
+    @Test
     fun account_create_conflict_is_409() {
         coEvery { radar.createAccount(any(), any()) } throws WebApplicationException(409)
         assertEquals(409, post("users", """{"login":"saas-abc","email":"n@example.org"}""", jwks.service("delegate-api")).status)
