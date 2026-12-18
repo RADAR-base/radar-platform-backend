@@ -17,7 +17,7 @@ services:
   keto-migrate:
     image: oryd/keto:v26.2.0
     command: migrate up -y -c /etc/keto/keto.yml
-    volumes: ["./keto.yml:/etc/keto/keto.yml:ro", "${OPL}:/etc/keto/radar.opl.ts:ro"]
+    volumes: ["./keto.yml:/etc/keto/keto.yml:ro"]
     depends_on: {postgres: {condition: service_healthy}}
   hydra:
     image: oryd/hydra:v2.2.0
@@ -51,7 +51,7 @@ services:
     command: serve -c /etc/keto/keto.yml
     ports: ["127.0.0.1:47234:4466", "127.0.0.1:47235:4467"]
     networks: {default: {aliases: [keto-read]}}
-    volumes: ["./keto.yml:/etc/keto/keto.yml:ro", "${OPL}:/etc/keto/radar.opl.ts:ro"]
+    volumes: ["./keto.yml:/etc/keto/keto.yml:ro"]
     depends_on: {keto-migrate: {condition: service_completed_successfully}}
   oathkeeper:
     image: oryd/oathkeeper:v26.2.0

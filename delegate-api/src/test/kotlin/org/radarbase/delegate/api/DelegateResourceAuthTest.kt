@@ -23,12 +23,12 @@ import org.radarbase.delegate.service.DataSourcesService
 import org.radarbase.delegate.service.ParticipantService
 import org.radarbase.delegate.service.ProjectService
 import org.radarbase.delegate.service.UserService
+import org.radarbase.gatewayauth.RADAR_OPL_URL
 import org.radarbase.gatewayauth.TestJwks
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.containers.wait.strategy.WaitAllStrategy
 import org.testcontainers.images.builder.Transferable
-import org.testcontainers.utility.MountableFile
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -46,7 +46,6 @@ class DelegateResourceAuthTest {
     private val keto =
         GenericContainer("oryd/keto:v26.2.0")
             .withCopyToContainer(Transferable.of(KETO_CONFIG), "/home/ory/keto.yml")
-            .withCopyToContainer(MountableFile.forClasspathResource("keto/radar.opl.ts"), "/home/ory/radar.opl.ts")
             .withCommand("serve", "-c", "/home/ory/keto.yml")
             .withExposedPorts(4466, 4467)
             .waitingFor(
@@ -376,7 +375,7 @@ class DelegateResourceAuthTest {
             """
             dsn: memory
             namespaces:
-              location: file:///home/ory/radar.opl.ts
+              location: $RADAR_OPL_URL
             limit:
               max_read_depth: 10
             serve:

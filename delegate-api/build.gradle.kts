@@ -7,7 +7,7 @@ dependencies {
     implementation(project(":gateway-auth"))
 
     testImplementation("io.mockk:mockk:1.14.2")
-    // TestJwks and the RADAR OPL (keto/radar.opl.ts)
+    // TestJwks and the RADAR OPL URL
     testImplementation(testFixtures(project(":gateway-auth")))
     testImplementation("org.testcontainers:testcontainers:1.21.4")
 }

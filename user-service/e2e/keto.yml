@@ -1,6 +1,7 @@
+# The RADAR OPL from ManagementPortal radar-auth, pinned to a commit; bump it with the radar-auth version.
 dsn: memory
 namespaces:
-  location: file:///etc/keto/radar.opl.ts
+  location: https://raw.githubusercontent.com/RADAR-base/ManagementPortal/51d58798cc7107e66b3c39e7efa7b218dc6c58cb/radar-auth/src/main/resources/keto/radar.opl.ts
 limit:
   max_read_depth: 10
 serve:

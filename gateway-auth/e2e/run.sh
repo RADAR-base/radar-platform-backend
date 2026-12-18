@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Real Ory chain test for gateway-auth: Hydra + Oathkeeper + Keto in compose project kauth-t11-test
-# (host ports 47110-47116), Jersey app in the test JVM on 47110. Keto loads the shared OPL from
-# src/testFixtures/resources/keto/radar.opl.ts. Usage: gateway-auth/e2e/run.sh
+# (host ports 47110-47116), Jersey app in the test JVM on 47110. Keto loads the RADAR OPL from
+# GitHub (keto.yml). Usage: gateway-auth/e2e/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 export KEYS_DIR="$(mktemp -d)"

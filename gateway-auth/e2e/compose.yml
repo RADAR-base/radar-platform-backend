@@ -19,7 +19,7 @@ services:
     image: oryd/keto:v26.2.0
     command: serve -c /etc/keto/keto.yml
     ports: ["127.0.0.1:47115:4466", "127.0.0.1:47116:4467"]
-    volumes: ["./keto.yml:/etc/keto/keto.yml:ro", "../src/testFixtures/resources/keto/radar.opl.ts:/etc/keto/radar.opl.ts:ro"]
+    volumes: ["./keto.yml:/etc/keto/keto.yml:ro"]
   oathkeeper:
     image: oryd/oathkeeper:v26.2.0
     command: serve -c /etc/oathkeeper/oathkeeper.yml

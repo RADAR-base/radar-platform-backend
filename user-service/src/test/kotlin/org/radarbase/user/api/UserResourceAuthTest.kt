@@ -37,6 +37,7 @@ import org.junit.jupiter.api.assertThrows
 import org.radarbase.gatewayauth.GatewayIdentity
 import org.radarbase.gatewayauth.Namespaces
 import org.radarbase.gatewayauth.Permits
+import org.radarbase.gatewayauth.RADAR_OPL_URL
 import org.radarbase.gatewayauth.TestJwks
 import org.radarbase.jersey.config.ConfigLoader
 import org.radarbase.user.client.KratosClient
@@ -57,7 +58,6 @@ import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.containers.wait.strategy.WaitAllStrategy
 import org.testcontainers.images.builder.Transferable
-import org.testcontainers.utility.MountableFile
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -66,7 +66,7 @@ import java.time.Duration
 
 /**
  * user-service behind the gateway (spec §8.1): Oathkeeper id_token, real Keto `v26.2.0` with the RADAR OPL
- * (gateway-auth test fixtures, a copy of ManagementPortal `radar-auth/src/main/resources/keto/radar.opl.ts`),
+ * (ManagementPortal radar-auth, [RADAR_OPL_URL]),
  * Kratos and MP mocked.
  *
  * Keto: alice admins p1, bob admins p2, root is SYS_ADMIN; researcher r1 is in p1 (identity k-r1), r2 in p2
@@ -78,7 +78,6 @@ class UserResourceAuthTest {
     private val keto =
         GenericContainer("oryd/keto:v26.2.0")
             .withCopyToContainer(Transferable.of(KETO_CONFIG), "/home/ory/keto.yml")
-            .withCopyToContainer(MountableFile.forClasspathResource("keto/radar.opl.ts"), "/home/ory/radar.opl.ts")
             .withCommand("serve", "-c", "/home/ory/keto.yml")
             .withExposedPorts(4466, 4467)
             // Both APIs: tuples are written to 4467 as soon as the container is up.
@@ -677,7 +676,7 @@ class UserResourceAuthTest {
             """
             dsn: memory
             namespaces:
-              location: file:///home/ory/radar.opl.ts
+              location: $RADAR_OPL_URL
             limit:
               max_read_depth: 10
             serve:

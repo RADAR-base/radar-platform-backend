@@ -20,7 +20,7 @@ services:
     image: oryd/keto:v26.2.0
     command: serve -c /etc/keto/keto.yml
     ports: ["127.0.0.1:47125:4466", "127.0.0.1:47126:4467"]
-    volumes: ["./keto.yml:/etc/keto/keto.yml:ro", "./radar.opl.ts:/etc/keto/radar.opl.ts:ro"]
+    volumes: ["./keto.yml:/etc/keto/keto.yml:ro"]
   kratos:
     image: oryd/kratos:v1.3.0
     command: serve --dev -c /etc/kratos/kratos.yml

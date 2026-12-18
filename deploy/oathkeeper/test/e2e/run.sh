@@ -7,7 +7,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../../.." && pwd)
 export E2E_TMP=$(mktemp -d)
 export COMPOSE_PROJECT_NAME=kauth-t13-fix
-export OPL="$ROOT/gateway-auth/src/testFixtures/resources/keto/radar.opl.ts"
 export DELEGATE_JAR="$ROOT/delegate-api/build/libs/app.jar" USER_JAR="$ROOT/user-service/build/libs/app.jar"
 export PROJECT_JAR="$ROOT/project-service/build/libs/app.jar" CONFIG_JAR="$ROOT/config-service/build/libs/config-service-1.0.0-all.jar"
 export SOURCES_JAR="$ROOT/data-sources-service/build/libs/app.jar"

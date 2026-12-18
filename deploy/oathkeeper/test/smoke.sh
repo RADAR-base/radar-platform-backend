@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke test of deploy/oathkeeper/platform-backend.yaml against the pinned Ory images (Oathkeeper v26.2.0, Hydra v2.2.0,
-# Keto v26.2.0 with the RADAR OPL from gateway-auth's test fixtures) and the delegate-api jar; MP, user-service and the
+# Keto v26.2.0 with the RADAR OPL from GitHub) and the delegate-api jar; MP, user-service and the
 # other platform-backend services are stubs in smoke.py. Compose project kauth-t13-fix; host ports 47230-47239 on
 # 127.0.0.1 only. Needs docker, java 17, python3, openssl.
 # Usage: deploy/oathkeeper/test/smoke.sh   (SKIP_BUILD=1 reuses delegate-api/build/libs/app.jar)
@@ -15,7 +15,6 @@ COMPOSE=(docker compose -f "$SMOKE_TMP/compose.yml")
 trap '"${COMPOSE[@]}" down -v >/dev/null 2>&1 || true; rm -rf "$SMOKE_TMP"' EXIT
 
 cp "$HERE"/{compose.yml,keto.yml,oathkeeper.yml,smoke.py} "$SMOKE_TMP"/
-cp "$ROOT/gateway-auth/src/testFixtures/resources/keto/radar.opl.ts" "$SMOKE_TMP"/
 # The real rules, upstreams pointed at this host: delegate-api jar on 47230, user-service stub on 47238, the
 # project/config/data-sources stub on 47239.
 sed -e 's#http://delegate-api:8080#http://host.docker.internal:47230#' -e 's#http://user-service:8081#http://host.docker.internal:47238#' \
