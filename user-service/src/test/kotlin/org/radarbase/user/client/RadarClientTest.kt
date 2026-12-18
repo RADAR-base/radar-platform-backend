@@ -6,7 +6,9 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
@@ -14,6 +16,7 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import jakarta.ws.rs.ServiceUnavailableException
+import jakarta.ws.rs.WebApplicationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -354,6 +357,81 @@ class RadarClientTest {
             val response = RadarClient(config, ktorClientFactory, mockk(relaxed = true)).createUserRaw("p1", "{}")
             assertEquals(409, response.status)
             assertNull(response.body)
+        }
+
+    private fun clientFor(engine: MockEngine) =
+        RadarClient(
+            config,
+            mockk<KtorClientFactory>().apply {
+                every { createClient(any(), any(), any()) } returns
+                    HttpClient(engine) { install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) } }
+            },
+            mockk(relaxed = true),
+        )
+
+    @Test
+    fun `createAccount posts login and email with no roles to api users`() =
+        runBlocking {
+            var seen: HttpRequestData? = null
+            val account =
+                clientFor(
+                    MockEngine { request ->
+                        seen = request
+                        respond(
+                            ByteReadChannel("""{"id":9,"login":"saas-abc","email":"n@example.org","identity":"k-1","activated":false}"""),
+                            HttpStatusCode.Created,
+                            headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    },
+                ).createAccount("saas-abc", "n@example.org")
+            assertEquals("k-1", account.identity)
+            assertEquals(HttpMethod.Post, seen!!.method)
+            assertTrue(seen!!.url.encodedPath.endsWith("/api/users"), seen!!.url.encodedPath)
+            val body = Json.parseToJsonElement((seen!!.body as TextContent).text).jsonObject
+            assertEquals(setOf("login", "email", "roles"), body.keys)
+            assertTrue(body.getValue("roles").jsonArray.isEmpty())
+        }
+
+    @Test
+    fun `createAccount maps MP user or email exists to 409`() =
+        runBlocking<Unit> {
+            for (error in listOf("error.userexists", "error.emailexists")) {
+                val client =
+                    clientFor(
+                        MockEngine {
+                            respond(ByteReadChannel("{}"), HttpStatusCode.BadRequest, headersOf("X-managementPortalApp-error", error))
+                        },
+                    )
+                assertEquals(
+                    409,
+                    assertThrows<WebApplicationException> { client.createAccount("saas-abc", "n@example.org") }.response.status,
+                )
+            }
+            val other = clientFor(MockEngine { respond(ByteReadChannel("{}"), HttpStatusCode.BadRequest) })
+            assertThrows<ServiceUnavailableException> { other.createAccount("saas-abc", "n@example.org") }
+        }
+
+    @Test
+    fun `findAccountsByEmail asks MP for that email`() =
+        runBlocking {
+            var seen: HttpRequestData? = null
+            val accounts =
+                clientFor(
+                    MockEngine { request ->
+                        seen = request
+                        respond(
+                            ByteReadChannel(
+                                """[{"login":"a","email":"a_b@x.org","identity":"k-1","roles":[]},{"login":"b","email":"axb@x.org"}]""",
+                            ),
+                            HttpStatusCode.OK,
+                            headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                    },
+                ).findAccountsByEmail("a_b@x.org")
+            assertEquals(listOf("k-1", null), accounts.map { it.identity })
+            assertEquals(HttpMethod.Get, seen!!.method)
+            assertTrue(seen!!.url.encodedPath.endsWith("/api/users"), seen!!.url.encodedPath)
+            assertEquals("a_b@x.org", seen!!.url.parameters["email"])
         }
 
     @Test

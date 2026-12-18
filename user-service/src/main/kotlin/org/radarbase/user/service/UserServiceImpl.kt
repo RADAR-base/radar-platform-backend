@@ -21,8 +21,10 @@ import org.radarbase.user.model.KratosSubjectWebhookDTO
 import org.radarbase.user.model.KratosTraits
 import org.radarbase.user.model.KratosUser
 import org.radarbase.user.model.ManagementPortalProxyResponse
+import org.radarbase.user.model.NewAccount
 import org.radarbase.user.model.NewRole
 import org.radarbase.user.model.NewUser
+import org.radarbase.user.model.RadarAccount
 import org.radarbase.user.model.RadarUser
 import org.radarbase.user.model.TriggerRecoveryEmailRequest
 import org.radarbase.user.model.UpdateUserRequest
@@ -232,6 +234,13 @@ class UserServiceImpl
         private fun createdUserView(body: String): String {
             val user = Json.parseToJsonElement(body).jsonObject
             return JsonObject(user.filterKeys { it in CREATED_USER_FIELDS }).toString()
+        }
+
+        override suspend fun createAccount(account: NewAccount): RadarAccount = radarClient.createAccount(account.login, account.email)
+
+        override suspend fun findAccountByIdentity(identityId: String): RadarAccount? {
+            val email = kratosClient.getIdentity(identityId)?.traits?.email ?: return null
+            return radarClient.findAccountsByEmail(email).firstOrNull { it.identity == identityId }
         }
 
         override suspend fun triggerRecoveryEmail(request: TriggerRecoveryEmailRequest): Boolean {

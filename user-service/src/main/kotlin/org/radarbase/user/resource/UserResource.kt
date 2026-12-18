@@ -2,6 +2,7 @@ package org.radarbase.user.resource
 
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
+import jakarta.ws.rs.BadRequestException
 import jakarta.ws.rs.Consumes
 import jakarta.ws.rs.ForbiddenException
 import jakarta.ws.rs.GET
@@ -26,6 +27,7 @@ import org.radarbase.jersey.service.AsyncCoroutineService
 import org.radarbase.user.config.UserServiceConfig
 import org.radarbase.user.model.CreateParticipantRequest
 import org.radarbase.user.model.KratosUser
+import org.radarbase.user.model.NewAccount
 import org.radarbase.user.model.NewRole
 import org.radarbase.user.model.NewUser
 import org.radarbase.user.model.Participant
@@ -123,6 +125,31 @@ class UserResource
         ) = run(context, asyncResponse) { identity ->
             val project = requireProject(identity, projectId, Permits.USER_READ, internal = false)
             userService.getUserByEmail(project, email)?.toParticipant() ?: throw NotFoundException()
+        }
+
+        /** Listed service clients only: an account with no project or roles. */
+        @POST
+        @Path("/users")
+        fun createAccount(
+            @Context context: ContainerRequestContext,
+            account: NewAccount,
+            @Suspended asyncResponse: AsyncResponse,
+        ) = run(context, asyncResponse) { identity ->
+            requireListedService(identity)
+            if (account.login.isBlank() || account.email.isBlank()) throw BadRequestException()
+            Response.status(Response.Status.CREATED).entity(userService.createAccount(account)).build()
+        }
+
+        /** Listed service clients only: the account linked to a Kratos identity. */
+        @GET
+        @Path("/users/by-identity/{identityId}")
+        fun getAccountByIdentity(
+            @PathParam("identityId") identityId: String,
+            @Context context: ContainerRequestContext,
+            @Suspended asyncResponse: AsyncResponse,
+        ) = run(context, asyncResponse) { identity ->
+            requireListedService(identity)
+            userService.findAccountByIdentity(identityId) ?: throw NotFoundException()
         }
 
         @POST
@@ -226,6 +253,11 @@ class UserResource
         ) {
             val identity = context.getProperty(GatewayAuthFilter.IDENTITY_PROPERTY) as GatewayIdentity
             asyncCoroutineService.runAsCoroutine(asyncResponse, timeout) { block(identity) }
+        }
+
+        private fun requireListedService(identity: GatewayIdentity) {
+            if (!identity.isService) throw ForbiddenException()
+            requireService(identity, internal = true)
         }
 
         /** Only listed clients, and only on [internal] routes; they skip Keto. */

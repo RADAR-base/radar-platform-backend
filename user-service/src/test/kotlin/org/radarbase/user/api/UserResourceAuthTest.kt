@@ -9,6 +9,7 @@ import io.mockk.coVerifyOrder
 import io.mockk.mockk
 import io.mockk.slot
 import jakarta.ws.rs.ServiceUnavailableException
+import jakarta.ws.rs.WebApplicationException
 import jakarta.ws.rs.client.Entity
 import jakarta.ws.rs.core.HttpHeaders
 import jakarta.ws.rs.core.Response
@@ -49,6 +50,7 @@ import org.radarbase.user.model.KratosProject
 import org.radarbase.user.model.KratosTraits
 import org.radarbase.user.model.KratosUser
 import org.radarbase.user.model.ManagementPortalProxyResponse
+import org.radarbase.user.model.RadarAccount
 import org.radarbase.user.model.RadarOrganization
 import org.radarbase.user.model.RadarProject
 import org.radarbase.user.model.RadarRole
@@ -600,6 +602,41 @@ class UserResourceAuthTest {
         assertThrows<ServiceUnavailableException> {
             runBlocking { checker.require(Namespaces.PROJECT, "p1", Permits.USER_READ, alice) }
         }
+    }
+
+    @Test
+    fun account_routes_create_and_find_for_listed_services() {
+        val svc = jwks.service("delegate-api")
+        coEvery { radar.createAccount("saas-abc", "n@example.org") } returns RadarAccount("saas-abc", "n@example.org", "k-new")
+        val created = post("users", """{"login":"saas-abc","email":"n@example.org"}""", svc)
+        assertEquals(201, created.status)
+        val body = Json.parseToJsonElement(created.readEntity(String::class.java)).jsonObject
+        assertEquals("k-new", body.getValue("identity").jsonPrimitive.content)
+        // MP's email filter is a LIKE: only the account linked to this very identity is the answer.
+        coEvery { radar.findAccountsByEmail("r1@example.org") } returns
+            listOf(RadarAccount("other", "r1@example.org", "k-other"), RadarAccount("r1", "r1@example.org", "k-r1"))
+        val found = get("users/by-identity/k-r1", svc)
+        assertEquals(200, found.status)
+        assertEquals("r1", Json.parseToJsonElement(found.readEntity(String::class.java)).jsonObject.getValue("login").jsonPrimitive.content)
+        coEvery { radar.findAccountsByEmail("r2@example.org") } returns listOf(RadarAccount("other", "r2@example.org", "k-other"))
+        assertEquals(404, get("users/by-identity/k-r2", svc).status)
+        assertEquals(404, get("users/by-identity/k-unknown", svc).status)
+    }
+
+    @Test
+    fun account_create_conflict_is_409() {
+        coEvery { radar.createAccount(any(), any()) } throws WebApplicationException(409)
+        assertEquals(409, post("users", """{"login":"saas-abc","email":"n@example.org"}""", jwks.service("delegate-api")).status)
+    }
+
+    @Test
+    fun account_routes_are_403_for_users_and_other_clients() {
+        for (caller in listOf(jwks.user("alice"), jwks.user("root"), jwks.service("rogue-client"))) {
+            assertEquals(403, post("users", """{"login":"saas-abc","email":"n@example.org"}""", caller).status)
+            assertEquals(403, get("users/by-identity/k-r1", caller).status)
+        }
+        coVerify(exactly = 0) { radar.createAccount(any(), any()) }
+        coVerify(exactly = 0) { radar.findAccountsByEmail(any()) }
     }
 
     private fun assertNoWrites() {

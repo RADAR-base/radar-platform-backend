@@ -3,7 +3,9 @@ package org.radarbase.user.service
 import org.radarbase.user.model.CreateParticipantRequest
 import org.radarbase.user.model.KratosUser
 import org.radarbase.user.model.ManagementPortalProxyResponse
+import org.radarbase.user.model.NewAccount
 import org.radarbase.user.model.NewUser
+import org.radarbase.user.model.RadarAccount
 import org.radarbase.user.model.RadarUser
 import org.radarbase.user.model.TriggerRecoveryEmailRequest
 import org.radarbase.user.model.UpdateUserRequest
@@ -68,6 +70,12 @@ interface UserService {
     ): ManagementPortalProxyResponse
 
     suspend fun triggerRecoveryEmail(request: TriggerRecoveryEmailRequest): Boolean
+
+    /** An account with no project or roles; 409 when its login or email is taken. */
+    suspend fun createAccount(account: NewAccount): RadarAccount
+
+    /** The MP account linked to Kratos identity [identityId], or null. */
+    suspend fun findAccountByIdentity(identityId: String): RadarAccount?
 }
 
 data class CombinedUser(
