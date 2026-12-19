@@ -607,8 +607,8 @@ class UserResourceAuthTest {
     @Test
     fun account_routes_create_and_find_for_listed_services() {
         val svc = jwks.service("delegate-api")
-        coEvery { radar.createAccount("saas-abc", "n@example.org") } returns RadarAccount("saas-abc", "n@example.org", "k-new")
-        val created = post("users", """{"login":"saas-abc","email":"n@example.org"}""", svc)
+        coEvery { radar.createAccount("ext-abc", "n@example.org") } returns RadarAccount("ext-abc", "n@example.org", "k-new")
+        val created = post("users", """{"login":"ext-abc","email":"n@example.org"}""", svc)
         assertEquals(201, created.status)
         val body = Json.parseToJsonElement(created.readEntity(String::class.java)).jsonObject
         assertEquals("k-new", body.getValue("identity").jsonPrimitive.content)
@@ -628,14 +628,14 @@ class UserResourceAuthTest {
         val svc = jwks.service("delegate-api")
         // MP's email filter is a LIKE: a_b@x.org also matches aXb@x.org.
         coEvery { radar.findAccountsByEmail("a_b@x.org") } returns
-            listOf(RadarAccount("near", "aXb@x.org", "k-near"), RadarAccount("saas-abc", "a_b@x.org", null))
+            listOf(RadarAccount("near", "aXb@x.org", "k-near"), RadarAccount("ext-abc", "a_b@x.org", null))
         val found = byEmail("a_b@x.org", svc)
         assertEquals(200, found.status)
         val logins =
             Json.parseToJsonElement(found.readEntity(String::class.java)).jsonArray.map {
                 it.jsonObject.getValue("login").jsonPrimitive.content
             }
-        assertEquals(listOf("saas-abc"), logins)
+        assertEquals(listOf("ext-abc"), logins)
         assertEquals(400, byEmail(" ", svc).status)
         for (caller in listOf(jwks.user("alice"), jwks.service("rogue-client"))) assertEquals(403, byEmail("a_b@x.org", caller).status)
     }
@@ -650,13 +650,13 @@ class UserResourceAuthTest {
     @Test
     fun account_create_conflict_is_409() {
         coEvery { radar.createAccount(any(), any()) } throws WebApplicationException(409)
-        assertEquals(409, post("users", """{"login":"saas-abc","email":"n@example.org"}""", jwks.service("delegate-api")).status)
+        assertEquals(409, post("users", """{"login":"ext-abc","email":"n@example.org"}""", jwks.service("delegate-api")).status)
     }
 
     @Test
     fun account_routes_are_403_for_users_and_other_clients() {
         for (caller in listOf(jwks.user("alice"), jwks.user("root"), jwks.service("rogue-client"))) {
-            assertEquals(403, post("users", """{"login":"saas-abc","email":"n@example.org"}""", caller).status)
+            assertEquals(403, post("users", """{"login":"ext-abc","email":"n@example.org"}""", caller).status)
             assertEquals(403, get("users/by-identity/k-r1", caller).status)
         }
         coVerify(exactly = 0) { radar.createAccount(any(), any()) }

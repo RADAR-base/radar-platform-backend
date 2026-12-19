@@ -378,12 +378,12 @@ class RadarClientTest {
                     MockEngine { request ->
                         seen = request
                         respond(
-                            ByteReadChannel("""{"id":9,"login":"saas-abc","email":"n@example.org","identity":"k-1","activated":false}"""),
+                            ByteReadChannel("""{"id":9,"login":"ext-abc","email":"n@example.org","identity":"k-1","activated":false}"""),
                             HttpStatusCode.Created,
                             headersOf(HttpHeaders.ContentType, "application/json"),
                         )
                     },
-                ).createAccount("saas-abc", "n@example.org")
+                ).createAccount("ext-abc", "n@example.org")
             assertEquals("k-1", account.identity)
             assertEquals(HttpMethod.Post, seen!!.method)
             assertTrue(seen!!.url.encodedPath.endsWith("/api/users"), seen!!.url.encodedPath)
@@ -404,11 +404,11 @@ class RadarClientTest {
                     )
                 assertEquals(
                     409,
-                    assertThrows<WebApplicationException> { client.createAccount("saas-abc", "n@example.org") }.response.status,
+                    assertThrows<WebApplicationException> { client.createAccount("ext-abc", "n@example.org") }.response.status,
                 )
             }
             val other = clientFor(MockEngine { respond(ByteReadChannel("{}"), HttpStatusCode.BadRequest) })
-            assertThrows<ServiceUnavailableException> { other.createAccount("saas-abc", "n@example.org") }
+            assertThrows<ServiceUnavailableException> { other.createAccount("ext-abc", "n@example.org") }
         }
 
     @Test
