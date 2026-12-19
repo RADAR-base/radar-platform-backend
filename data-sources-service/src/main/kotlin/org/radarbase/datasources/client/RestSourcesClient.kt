@@ -47,13 +47,6 @@ class RestSourcesClient
             participantId: String,
             authorized: Boolean = true,
         ): List<RestSourceUser> {
-            logger.debug(
-                "Fetching REST sources users for project {}, participantId {}, authorized {}",
-                projectId,
-                participantId,
-                authorized,
-            )
-
             return try {
                 val token = tokenProvider.getToken()
 
@@ -68,12 +61,7 @@ class RestSourcesClient
 
                 // Check HTTP status code
                 if (response.status.value !in 200..299) {
-                    logger.warn(
-                        "REST sources API returned non-success status {} for project {}, participant {}",
-                        response.status,
-                        projectId,
-                        participantId,
-                    )
+                    logger.warn("rest_sources_failed status={}", response.status.value)
                     return emptyList()
                 }
 
@@ -81,32 +69,17 @@ class RestSourcesClient
 
                 // Check if response is an error JSON before deserializing
                 if (responseText.trimStart().startsWith("{\"error\"")) {
-                    logger.warn(
-                        "REST sources API returned error response for project {}, participant {}: {}",
-                        projectId,
-                        participantId,
-                        responseText,
-                    )
+                    logger.warn("rest_sources_failed error_body")
                     return emptyList()
                 }
 
                 val wrapper = json.decodeFromString<RestSourcesUsersResponse>(responseText)
                 return wrapper.users
             } catch (e: kotlinx.serialization.SerializationException) {
-                logger.warn(
-                    "Failed to deserialize REST sources response for project {}, participant {}: {}",
-                    projectId,
-                    participantId,
-                    e.message,
-                )
+                logger.warn("rest_sources_failed unexpected_body")
                 emptyList()
             } catch (e: Exception) {
-                logger.info(
-                    "Failed to fetch REST sources users for project {}, participant {}",
-                    projectId,
-                    participantId,
-                    e,
-                )
+                logger.warn("rest_sources_failed error={}", e.javaClass.simpleName)
                 emptyList()
             }
         }

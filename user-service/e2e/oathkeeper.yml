@@ -1,0 +1,29 @@
+log: {level: debug, format: json}
+serve:
+  proxy: {port: 4455}
+  api: {port: 4456}
+access_rules:
+  matching_strategy: regexp
+  repositories: [file:///etc/oathkeeper/rules.yml]
+authenticators:
+  noop: {enabled: true}
+  jwt:
+    enabled: true
+    config:
+      jwks_urls: [http://hydra:4444/.well-known/jwks.json]
+      trusted_issuers: [http://hydra:4444]
+      target_audience: [platform-backend]
+      allowed_algorithms: [RS256]
+authorizers:
+  allow: {enabled: true}
+mutators:
+  noop: {enabled: true}
+  id_token:
+    enabled: true
+    config:
+      issuer_url: http://oathkeeper.test/
+      jwks_url: file:///etc/oathkeeper/keys/mutator.jwks.json
+      ttl: 60s
+errors:
+  fallback: [json]
+  handlers: {json: {enabled: true, config: {verbose: false}}}

@@ -1,0 +1,16 @@
+# Platform-backend style: Hydra JWT in, Oathkeeper id_token (aud user-service) out. Health is public.
+- id: us-health
+  match: {methods: [GET], url: "<https?>://<[^/]+>/user-service/health"}
+  upstream: {url: "http://host.docker.internal:47120", strip_path: /user-service}
+  authenticators: [{handler: noop}]
+  authorizer: {handler: allow}
+  mutators: [{handler: noop}]
+- id: us-main
+  match: {methods: [GET, POST, PUT, PATCH, DELETE], url: "<https?>://<[^/]+>/user-service/<(project/.*|recovery)>"}
+  upstream: {url: "http://host.docker.internal:47120"}
+  authenticators: [{handler: jwt}]
+  authorizer: {handler: allow}
+  mutators:
+    - handler: id_token
+      config:
+        claims: '{"aud":"user-service"{{ if .Extra.user_name }},"user_name":{{ .Extra.user_name | toJson }}{{ end }}{{ if and .Extra.client_id (eq .Extra.client_id .Subject) }},"client_id":{{ .Extra.client_id | toJson }}{{ end }}}'

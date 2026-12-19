@@ -1,25 +1,37 @@
-auth:
-  managementPortal:
-    url: http://management-portal:8080
-  resourceName: res_ManagementPortal
-  issuer: http://hydra-public:4444
-  publicKeyUrls: [
-    "http://hydra-public:4444/.well-known/jwks.json"
-  ]
+# Oathkeeper id_token mutator: every request except health and the enrolment status must carry its id_token
+gateway:
+  jwksUrl: "http://radar-oathkeeper-api:4456/.well-known/jwks.json"
+  issuer: "http://radar-oathkeeper-api:4456/"
+  audience: "delegate-api"
 
+# Ory Keto read API (permission checks)
+keto:
+  readUrl: "http://radar-keto-read:4466"
+
+# delegate-api's own Hydra client and Management Portal.
+# - MP is read with a client-credentials token (scope PROJECT.READ): project status for
+#   GET /projects/{projectName}/status, numeric project ids to names, whether a project exists.
+# - project-, config- and data-sources-service are called through Oathkeeper with a token for serviceAudience.
+# clientSecret has no default: the deployment must set it, or delegate-api refuses to start.
+managementPortal:
+  url: http://management-portal:8080/managementportal
+  clientId: delegate-api
+  tokenEndpoint: http://radar-hydra-public:4444/oauth2/token
+  serviceAudience: platform-backend
+
+# All platform-backend services through Oathkeeper's proxy: user-service with the caller's own token, the others
+# with delegate-api's client-credentials token
 userService:
-  baseUrl: http://localhost:8081/user-service
+  baseUrl: http://radar-oathkeeper-proxy:4455/user-service
 
 participantService:
-  baseUrl: http://localhost:8081/user-service
+  baseUrl: http://radar-oathkeeper-proxy:4455/user-service
 
 projectService:
-  baseUrl: http://localhost:8082/project-service
+  baseUrl: http://radar-oathkeeper-proxy:4455/project-service
 
 configService:
-  baseUrl: http://localhost:8083/config-service
+  baseUrl: http://radar-oathkeeper-proxy:4455/config-service
 
 dataSourcesService:
-  baseUrl: http://localhost:8084/data-sources-service
-
-
+  baseUrl: http://radar-oathkeeper-proxy:4455/data-sources-service

@@ -2,6 +2,7 @@ package org.radarbase.project.service
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.post
@@ -36,6 +37,10 @@ class ServiceTokenProvider
             HttpClient(CIO) {
                 install(ContentNegotiation) {
                     json()
+                }
+                install(HttpTimeout) {
+                    connectTimeoutMillis = 5_000
+                    requestTimeoutMillis = 5_000
                 }
             }
 
@@ -76,6 +81,7 @@ class ServiceTokenProvider
                         )
                     }
 
+                check(response.status.value in 200..299) { "token endpoint status ${response.status.value}" }
                 val tokenResponse = Json.decodeFromString<TokenResponse>(response.bodyAsText())
                 val expiresAt = Instant.now().plusSeconds(tokenResponse.expires_in)
 

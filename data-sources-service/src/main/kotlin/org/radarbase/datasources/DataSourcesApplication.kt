@@ -20,6 +20,25 @@ class DataSourcesApplication {
     companion object {
         private val logger: Logger = LoggerFactory.getLogger("org.radarbase.datasources.DataSourcesApplication")
 
+        /** The service's resources and bindings; the gateway filters guard every route but health (R75). */
+        fun resourceConfig(config: DataSourcesServiceConfig): ResourceConfig =
+            ResourceConfig()
+                .packages(
+                    "org.radarbase.datasources.api",
+                    "org.radarbase.datasources.service",
+                    "org.radarbase.datasources.config",
+                ).register(
+                    object : AbstractBinder() {
+                        override fun configure() {
+                            bind(config).to(DataSourcesServiceConfig::class.java)
+                            bind(ServiceTokenProvider::class.java).to(ServiceTokenProvider::class.java)
+                            bind(RadarSourcesClient::class.java).to(RadarSourcesClient::class.java)
+                            bind(RestSourcesClient::class.java).to(RestSourcesClient::class.java)
+                            bind(DataSourcesServiceImpl::class.java).to(DataSourcesService::class.java)
+                        }
+                    },
+                ).also { config.gateway.register(it, setOf("GET /data-sources-service/health")) }
+
         @JvmStatic
         fun main(args: Array<String>) {
             val config =
@@ -38,27 +57,9 @@ class DataSourcesApplication {
                 exitProcess(1)
             }
 
-            val resourceConfig =
-                ResourceConfig()
-                    .packages(
-                        "org.radarbase.datasources.api",
-                        "org.radarbase.datasources.service",
-                        "org.radarbase.datasources.config",
-                    ).register(
-                        object : AbstractBinder() {
-                            override fun configure() {
-                                bind(config).to(DataSourcesServiceConfig::class.java)
-                                bind(ServiceTokenProvider::class.java).to(ServiceTokenProvider::class.java)
-                                bind(RadarSourcesClient::class.java).to(RadarSourcesClient::class.java)
-                                bind(RestSourcesClient::class.java).to(RestSourcesClient::class.java)
-                                bind(DataSourcesServiceImpl::class.java).to(DataSourcesService::class.java)
-                            }
-                        },
-                    )
-
             val server: HttpServer =
                 GrizzlyHttpServerFactory
-                    .createHttpServer(URI.create(config.server.baseUri), resourceConfig)
+                    .createHttpServer(URI.create(config.server.baseUri), resourceConfig(config))
 
             Runtime.getRuntime().addShutdownHook(
                 Thread {

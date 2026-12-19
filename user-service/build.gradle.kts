@@ -17,8 +17,9 @@ dependencies {
     implementation("org.glassfish.jersey.media:jersey-media-json-jackson:3.1.2")
     implementation("org.glassfish.jersey.core:jersey-server:3.1.2")
 
-    // Radar Jersey
+    // Radar Jersey (server, config and coroutines only; authentication and authorization come from gateway-auth)
     implementation("org.radarbase:radar-jersey:0.8.0")
+    implementation(project(":gateway-auth"))
 
     // Kotlin coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.7.1")
@@ -34,6 +35,10 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.1")
     testImplementation("io.ktor:ktor-client-mock:2.3.5")
     testImplementation("io.mockk:mockk:1.14.2")
+    testImplementation("com.auth0:java-jwt:4.5.0")
+    // TestJwks and the RADAR OPL URL
+    testImplementation(testFixtures(project(":gateway-auth")))
+    testImplementation("org.testcontainers:testcontainers:1.21.4")
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile> {

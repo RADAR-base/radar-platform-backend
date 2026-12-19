@@ -9,8 +9,12 @@ import io.ktor.client.request.url
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
+import io.ktor.http.encodeURLParameter
 import jakarta.inject.Inject
 import jakarta.inject.Singleton
+import jakarta.ws.rs.ServiceUnavailableException
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import org.radarbase.datasources.config.DataSourcesServiceConfig
@@ -36,73 +40,42 @@ class RadarSourcesClient
             HttpClient(CIO) {
                 install(HttpTimeout) {
                     requestTimeoutMillis = managementPortalConfig.timeoutSeconds * 1_000
+                    connectTimeoutMillis = managementPortalConfig.timeoutSeconds * 1_000
                 }
             }
 
-        suspend fun getParticipantSources(
-            projectId: String,
-            participantId: String,
-        ): List<RadarParticipantSource> {
-            logger.debug("Fetching sources for participant {} in project {}", participantId, projectId)
-            return try {
-                val token = tokenProvider.getToken()
-                val url =
-                    buildSourcesUrl(
-                        participantId = participantId,
-                    )
-
-                val response: HttpResponse =
+        /**
+         * MP's sources of [participantId], called as data-sources-service. The id is one encoded path segment (R76);
+         * MP failures, and bodies that are not a source list, are 503: never an empty list (fix round 1, item 6).
+         */
+        suspend fun getParticipantSources(participantId: String): List<RadarParticipantSource> {
+            val response: HttpResponse =
+                try {
+                    val token = tokenProvider.getToken()
                     client.get {
-                        url(url)
+                        url(buildSourcesUrl(participantId))
                         header(HttpHeaders.Authorization, "Bearer $token")
                     }
-
-                // Check HTTP status code
-                if (response.status.value !in 200..299) {
-                    logger.warn(
-                        "Management Portal API returned non-success status {} for project {}, participant {}",
-                        response.status,
-                        projectId,
-                        participantId,
-                    )
-                    return emptyList()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw unavailable(e.javaClass.simpleName)
                 }
-
-                val responseText = response.bodyAsText()
-
-                // Check if response is an error JSON before deserializing
-                if (responseText.trimStart().startsWith("{\"error\"")) {
-                    logger.warn(
-                        "Management Portal API returned error response for project {}, participant {}: {}",
-                        projectId,
-                        participantId,
-                        responseText,
-                    )
-                    return emptyList()
-                }
-
-                json.decodeFromString<List<RadarParticipantSource>>(responseText)
-            } catch (e: kotlinx.serialization.SerializationException) {
-                logger.warn(
-                    "Failed to deserialize Management Portal response for project {}, participant {}: {}",
-                    projectId,
-                    participantId,
-                    e.message,
-                )
-                emptyList()
-            } catch (e: Exception) {
-                logger.error(
-                    "Failed to fetch participant sources from Management Portal for project {}, participant {}",
-                    projectId,
-                    participantId,
-                    e,
-                )
-                emptyList()
+            if (response.status.value !in 200..299) throw unavailable("status=${response.status.value}")
+            return try {
+                json.decodeFromString<List<RadarParticipantSource>>(response.bodyAsText())
+            } catch (e: SerializationException) {
+                throw unavailable("unexpected_body")
             }
+        }
+
+        private fun unavailable(reason: String): ServiceUnavailableException {
+            logger.warn("mp_sources_failed {}", reason)
+            return ServiceUnavailableException()
         }
 
         private fun buildSourcesUrl(participantId: String): String =
             managementPortalConfig.baseUrl +
                 managementPortalConfig.endpoints.participantSources
-                    .replace("{participantId}", participantId)
+                    .replace("{participantId}", participantId.encodeURLParameter(spaceToPlus = false))
     }

@@ -1,0 +1,98 @@
+# Full-stack e2e for task 13: Postgres, Hydra v2.2.0 (+ a second Hydra as the wrong issuer), Keto v26.2.0
+# (max_read_depth 10), Oathkeeper v26.2.0 with deploy/oathkeeper/platform-backend.yaml, the built delegate-api and
+# user-service, project-service, config-service and data-sources-service jars, and an MP/Kratos/REST-sources stub.
+# Everything talks over the compose network by service name (no host-gateway, so it also works on Linux); host ports
+# 47230-47239 on 127.0.0.1 are only for the test driver. Run through run.sh (compose project kauth-t13-fix).
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment: {POSTGRES_PASSWORD: pw, POSTGRES_DB: hydra}
+    volumes: ["./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres -d keto"], interval: 2s, retries: 30}
+  hydra-migrate:
+    image: oryd/hydra:v2.2.0
+    command: migrate sql -e --yes
+    environment: {DSN: "postgres://postgres:pw@postgres:5432/hydra?sslmode=disable"}
+    depends_on: {postgres: {condition: service_healthy}}
+  keto-migrate:
+    image: oryd/keto:v26.2.0
+    command: migrate up -y -c /etc/keto/keto.yml
+    volumes: ["./keto.yml:/etc/keto/keto.yml:ro"]
+    depends_on: {postgres: {condition: service_healthy}}
+  hydra:
+    image: oryd/hydra:v2.2.0
+    command: serve all --dev
+    ports: ["127.0.0.1:47232:4444", "127.0.0.1:47233:4445"]
+    networks: {default: {aliases: [hydra-public]}}
+    environment: &hydra-env
+      DSN: "postgres://postgres:pw@postgres:5432/hydra?sslmode=disable"
+      URLS_SELF_ISSUER: http://hydra:4444
+      URLS_SELF_PUBLIC: http://hydra:4444
+      URLS_LOGIN: http://localhost:9/login
+      URLS_CONSENT: http://localhost:9/consent
+      SECRETS_SYSTEM: e2e-test-only-system-secret
+      STRATEGIES_ACCESS_TOKEN: jwt
+      STRATEGIES_JWT_SCOPE_CLAIM: both
+      OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS: scope,roles,authorities,sources,user_name
+      OAUTH2_MIRROR_TOP_LEVEL_CLAIMS: "false"
+    depends_on: {hydra-migrate: {condition: service_completed_successfully}}
+  # A second, unrelated Hydra: real tokens from the wrong issuer.
+  evil-hydra:
+    image: oryd/hydra:v2.2.0
+    command: serve all --dev
+    ports: ["127.0.0.1:47238:4444", "127.0.0.1:47237:4445"]
+    environment:
+      <<: *hydra-env
+      DSN: memory
+      URLS_SELF_ISSUER: http://evil-hydra:4444
+      URLS_SELF_PUBLIC: http://evil-hydra:4444
+  keto:
+    image: oryd/keto:v26.2.0
+    command: serve -c /etc/keto/keto.yml
+    ports: ["127.0.0.1:47234:4466", "127.0.0.1:47235:4467"]
+    networks: {default: {aliases: [keto-read]}}
+    volumes: ["./keto.yml:/etc/keto/keto.yml:ro"]
+    depends_on: {keto-migrate: {condition: service_completed_successfully}}
+  oathkeeper:
+    image: oryd/oathkeeper:v26.2.0
+    command: serve -c /etc/oathkeeper/oathkeeper.yml
+    ports: ["127.0.0.1:47230:4455", "127.0.0.1:47231:4456"]
+    networks: {default: {aliases: [oathkeeper-proxy, oathkeeper-api]}}
+    volumes:
+      - ./oathkeeper.yml:/etc/oathkeeper/oathkeeper.yml:ro
+      - ../../platform-backend.yaml:/etc/oathkeeper/rules/platform-backend.yaml:ro
+      - ${E2E_TMP}/mutator.jwks.json:/etc/oathkeeper/keys/mutator.jwks.json:ro
+      # Hydra's public JWKS, exported by e2e.py once Hydra is up (the cold-start fallback, oathkeeper.yml)
+      - ${E2E_TMP}/hydra-jwks:/etc/oathkeeper/hydra-jwks:ro
+    depends_on: [hydra, delegate-api, user-service]
+  mp-stub:
+    image: python:3.12-alpine
+    command: python -u /stub.py
+    ports: ["127.0.0.1:47236:8080"]
+    networks: {default: {aliases: [management-portal, kratos, rest-sources-backend]}}
+    volumes: ["./mp_stub.py:/stub.py:ro"]
+  delegate-api:
+    image: eclipse-temurin:17-jre
+    command: java -jar /app.jar /delegate.yaml
+    ports: ["127.0.0.1:47239:8080"]
+    volumes: ["${DELEGATE_JAR}:/app.jar:ro", "./delegate.yaml:/delegate.yaml:ro"]
+    depends_on: [keto, mp-stub, hydra]
+  user-service:
+    image: eclipse-temurin:17-jre
+    command: java -jar /app.jar /user-service.yaml
+    volumes: ["${USER_JAR}:/app.jar:ro", "./user-service.yaml:/user-service.yaml:ro"]
+    depends_on: [keto, mp-stub, hydra]
+  project-service:
+    image: eclipse-temurin:17-jre
+    command: java -jar /app.jar /project-service.yaml
+    volumes: ["${PROJECT_JAR}:/app.jar:ro", "./project-service.yaml:/project-service.yaml:ro"]
+    depends_on: [mp-stub, hydra]
+  config-service:
+    image: eclipse-temurin:17-jre
+    command: java -jar /app.jar /config-service.yaml
+    volumes: ["${CONFIG_JAR}:/app.jar:ro", "./config-service.yaml:/config-service.yaml:ro"]
+  data-sources-service:
+    image: eclipse-temurin:17-jre
+    command: java -jar /app.jar /data-sources-service.yaml
+    volumes: ["${SOURCES_JAR}:/app.jar:ro", "./data-sources-service.yaml:/data-sources-service.yaml:ro"]
+    depends_on: [mp-stub, hydra]

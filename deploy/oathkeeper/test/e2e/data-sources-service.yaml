@@ -1,0 +1,6 @@
+server: {baseUri: "http://0.0.0.0:8084", isJmxEnabled: false}
+serviceAuth: {clientId: platform_backend, clientSecret: e2e-secret, tokenEndpoint: "http://hydra-public:4444/oauth2/token", scope: SUBJECT.READ}
+managementPortal: {baseUrl: "http://management-portal:8080/managementportal", timeoutSeconds: 4}
+restSources: {baseUrl: "http://rest-sources-backend:8080/rest-sources/backend", timeoutSeconds: 4}
+sources: [{id: fitbit, name: Fitbit, category: wearable, integration: rest-api-connector, dataTypes: [steps]}]
+gateway: {jwksUrl: "http://oathkeeper-api:4456/.well-known/jwks.json", issuer: "http://oathkeeper-api:4456/", audience: data-sources-service, clients: [delegate-api]}

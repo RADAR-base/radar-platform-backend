@@ -12,14 +12,33 @@ data class KratosUser(
     @SerialName("state") val state: String,
     @SerialName("state_changed_at") val stateChangedAt: String? = null,
     @SerialName("traits") val traits: KratosTraits,
-    @SerialName("verifiable_addresses") val verifiableAddresses: List<KratosVerifiableAddress>,
-    @SerialName("recovery_addresses") val recoveryAddresses: List<KratosRecoveryAddress>,
-    @SerialName("metadata_public") val metadataPublic: KratosMetadataPublic?,
-    @SerialName("metadata_admin") val metadataAdmin: JsonObject?,
+    // Kratos omits both for identities without credentials.
+    @SerialName("verifiable_addresses") val verifiableAddresses: List<KratosVerifiableAddress> = emptyList(),
+    @SerialName("recovery_addresses") val recoveryAddresses: List<KratosRecoveryAddress> = emptyList(),
+    @SerialName("metadata_public") val metadataPublic: KratosMetadataPublic? = null,
+    @SerialName("metadata_admin") val metadataAdmin: JsonObject? = null,
     @SerialName("created_at") val createdAt: String,
     @SerialName("updated_at") val updatedAt: String,
-    @SerialName("organization_id") val organizationId: String?,
-)
+    @SerialName("organization_id") val organizationId: String? = null,
+) {
+    /** What a caller acting in [project] may see: that project's traits entry and roles, no metadata_admin. */
+    fun visibleIn(project: String) =
+        copy(
+            traits = traits.copy(projects = traits.projects.filter { it.id == project }),
+            metadataPublic =
+                metadataPublic?.let {
+                    KratosMetadataPublic(
+                        roles =
+                            it.roles.filter {
+                                    r ->
+                                r.startsWith("$project:")
+                            },
+                        mpLogin = it.mpLogin,
+                    )
+                },
+            metadataAdmin = null,
+        )
+}
 
 @Serializable
 data class KratosTraits(
@@ -61,7 +80,8 @@ data class KratosRecoveryAddress(
 data class KratosMetadataPublic(
     @SerialName("roles") val roles: List<String> = emptyList(),
     @SerialName("scope") val scope: List<String> = emptyList(),
-    @SerialName("mp_login") val mpLogin: String,
+    // Written only by MP: the MP login (Keto subject) of the identity. Traits are user-editable; this is not.
+    @SerialName("mp_login") val mpLogin: String? = null,
     @SerialName("authorities") val authorities: List<String> = emptyList(),
 )
 

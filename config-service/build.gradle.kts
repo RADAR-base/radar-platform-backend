@@ -11,6 +11,10 @@ application {
 }
 
 dependencies {
+    // Oathkeeper id_token and the allowed service clients (R75)
+    implementation(project(":gateway-auth"))
+    testImplementation(testFixtures(project(":gateway-auth")))
+    testImplementation("io.mockk:mockk:1.14.2")
     // Jersey and Radar Jersey are provided from root build.gradle.kts via subprojects block
 
     // Ktor Client for GitHub provider

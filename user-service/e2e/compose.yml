@@ -1,0 +1,38 @@
+name: kauth-t12-test
+# Real Ory chain for user-service: Hydra + Oathkeeper + Keto + Kratos v1.3.0. Host ports 47121-47127 only.
+services:
+  hydra:
+    image: oryd/hydra:v2.2.0
+    command: serve all --dev
+    ports: ["127.0.0.1:47123:4444", "127.0.0.1:47124:4445"]
+    environment:
+      DSN: memory
+      URLS_SELF_ISSUER: http://hydra:4444
+      URLS_SELF_PUBLIC: http://hydra:4444
+      URLS_LOGIN: http://localhost:9/login
+      URLS_CONSENT: http://localhost:9/consent
+      SECRETS_SYSTEM: youReallyNeedToChangeThis
+      STRATEGIES_ACCESS_TOKEN: jwt
+      STRATEGIES_JWT_SCOPE_CLAIM: both
+      OAUTH2_ALLOWED_TOP_LEVEL_CLAIMS: scope,roles,authorities,sources,user_name
+      OAUTH2_MIRROR_TOP_LEVEL_CLAIMS: "false"
+  keto:
+    image: oryd/keto:v26.2.0
+    command: serve -c /etc/keto/keto.yml
+    ports: ["127.0.0.1:47125:4466", "127.0.0.1:47126:4467"]
+    volumes: ["./keto.yml:/etc/keto/keto.yml:ro"]
+  kratos:
+    image: oryd/kratos:v1.3.0
+    command: serve --dev -c /etc/kratos/kratos.yml
+    ports: ["127.0.0.1:47127:4434"]
+    volumes: ["./kratos.yml:/etc/kratos/kratos.yml:ro", "./identity.schema.json:/etc/kratos/identity.schema.json:ro"]
+  oathkeeper:
+    image: oryd/oathkeeper:v26.2.0
+    command: serve -c /etc/oathkeeper/oathkeeper.yml
+    ports: ["127.0.0.1:47121:4455", "127.0.0.1:47122:4456"]
+    depends_on: [hydra]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - ./oathkeeper.yml:/etc/oathkeeper/oathkeeper.yml:ro
+      - ./rules.yml:/etc/oathkeeper/rules.yml:ro
+      - ${KEYS_DIR:?}:/etc/oathkeeper/keys

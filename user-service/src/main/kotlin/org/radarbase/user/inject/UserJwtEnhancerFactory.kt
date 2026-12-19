@@ -10,9 +10,9 @@ class UserJwtEnhancerFactory(
 ) : EnhancerFactory {
     override fun createEnhancers(): List<JerseyResourceEnhancer> =
         listOf(
+            // Authentication and authorization: gateway-auth (in UserResourceEnhancer), not radar-auth.
+            // Its own exception mapper too: radar-jersey's (Enhancers.exception) log request paths, which carry emails.
             UserResourceEnhancer(config),
-            Enhancers.ecdsa,
-            Enhancers.exception,
             Enhancers.health,
         )
 }

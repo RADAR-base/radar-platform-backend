@@ -4,9 +4,14 @@ import jakarta.inject.Inject
 import jakarta.inject.Singleton
 import org.radarbase.project.client.RadarProjectClient
 import org.radarbase.project.model.CreateGroupRequest
+import org.radarbase.project.model.CreateOrganizationRequest
+import org.radarbase.project.model.CreateProjectRequest
 import org.radarbase.project.model.Group
+import org.radarbase.project.model.ParticipantCount
 import org.radarbase.project.model.Project
 import org.radarbase.project.model.ProjectParticipant
+import org.radarbase.project.model.OrganizationSummary
+import org.radarbase.project.model.ProjectSummary
 import org.radarbase.project.model.RadarProject
 
 @Singleton
@@ -79,40 +84,45 @@ class ProjectServiceImpl
                     ),
             )
 
-        override suspend fun getProjects(authToken: String?): List<Project> =
-            radarProjectClient.getProjects(authToken).map { it.toProject() }
+        override suspend fun getProjects(): List<Project> = radarProjectClient.getProjects().map { it.toProject() }
 
-        override suspend fun getProject(
-            projectId: Long,
-            authToken: String?,
-        ): Project? = radarProjectClient.getProject(projectId, authToken)?.toProject()
+        override suspend fun getProject(projectId: Long): Project? = radarProjectClient.getProject(projectId)?.toProject()
 
-        override suspend fun getProjectParticipants(
-            projectId: Long,
-            authToken: String?,
-        ): List<ProjectParticipant> = radarProjectClient.getProjectParticipants(projectId, authToken)
+        override suspend fun getProjectParticipants(projectId: Long): List<ProjectParticipant> =
+            radarProjectClient.getProjectParticipants(projectId)
 
         override suspend fun getProjectParticipant(
             projectId: Long,
             participantId: String,
-            authToken: String?,
-        ): ProjectParticipant? = radarProjectClient.getProjectParticipant(projectId, participantId, authToken)
+        ): ProjectParticipant? = radarProjectClient.getProjectParticipant(projectId, participantId)
 
-        override suspend fun listGroups(
-            projectName: String,
-            authToken: String?,
-        ): List<Group> = radarProjectClient.listGroups(projectName, authToken)
+        override suspend fun listGroups(projectName: String): List<Group> = radarProjectClient.listGroups(projectName)
 
         override suspend fun createGroup(
             projectName: String,
             request: CreateGroupRequest,
-            authToken: String?,
-        ): Group? = radarProjectClient.createGroup(projectName, request, authToken)
+        ): Group = radarProjectClient.createGroup(projectName, request)
 
         override suspend fun deleteGroup(
             projectName: String,
             groupName: String,
             unlinkSubjects: Boolean,
-            authToken: String?,
-        ): Boolean = radarProjectClient.deleteGroup(projectName, groupName, unlinkSubjects, authToken)
+        ) = radarProjectClient.deleteGroup(projectName, groupName, unlinkSubjects)
+
+        override suspend fun createOrganization(request: CreateOrganizationRequest) = radarProjectClient.createOrganization(request)
+
+        override suspend fun createProject(request: CreateProjectRequest) = radarProjectClient.createProject(request)
+
+        override suspend fun getProjectByName(projectName: String): ProjectSummary? = radarProjectClient.getProjectByName(projectName)
+
+        override suspend fun getOrganizationByName(name: String): OrganizationSummary? =
+            if (radarProjectClient.organizationExists(name)) OrganizationSummary(name) else null
+
+        override suspend fun updateProjectStatus(
+            projectName: String,
+            status: String,
+        ): Boolean = radarProjectClient.updateProjectStatus(projectName, status)
+
+        override suspend fun countActiveParticipants(projectName: String): ParticipantCount =
+            ParticipantCount(radarProjectClient.countActiveParticipants(projectName))
     }

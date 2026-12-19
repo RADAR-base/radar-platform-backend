@@ -3,18 +3,20 @@ package org.radarbase.user.model
 import kotlinx.serialization.Serializable
 
 @Serializable
+// MP's SubjectDTO, or its UserDTO, which has none of the subject fields (status, enrollment, sources...).
 data class RadarUser(
     val id: Long,
-    val externalLink: String?,
-    val externalId: String?,
-    val status: String,
-    val group: String?,
-    val dateOfBirth: String?,
-    val enrollmentDate: String,
-    val personName: String?,
+    val externalLink: String? = null,
+    val externalId: String? = null,
+    val status: String? = null,
+    val group: String? = null,
+    val dateOfBirth: String? = null,
+    val enrollmentDate: String? = null,
+    val personName: String? = null,
+    // No default: missing role data must fail the call, never read as "no roles" (R34, R49).
     val roles: List<RadarRole>,
-    val sources: List<RadarSource>,
-    val attributes: Map<String, String>,
+    val sources: List<RadarSource> = emptyList(),
+    val attributes: Map<String, String> = emptyMap(),
     val login: String,
     val identity: String? = null,
     val project: RadarProject? = null,
@@ -59,9 +61,11 @@ data class RadarProjectGroup(
 
 @Serializable
 data class RadarRole(
-    val id: Long,
-    val projectId: Long,
-    val projectName: String,
+    val id: Long? = null,
+    // Null for global (SYS_ADMIN) and organization roles.
+    val projectId: Long? = null,
+    val projectName: String? = null,
+    val organizationName: String? = null,
     val authorityName: String,
 )
 

@@ -1,0 +1,15 @@
+dsn: memory
+serve:
+  public: {base_url: http://127.0.0.1:4433/}
+  admin: {base_url: http://kratos:4434/}
+identity:
+  default_schema_id: subject
+  schemas:
+    - {id: subject, url: file:///etc/kratos/identity.schema.json}
+    - {id: researcher, url: file:///etc/kratos/identity.schema.json}
+    - {id: admin, url: file:///etc/kratos/identity.schema.json}
+selfservice:
+  default_browser_return_url: http://127.0.0.1:4433/
+secrets: {cookie: [PLEASE-CHANGE-ME-I-AM-VERY-INSECURE], cipher: [32-LONG-SECRET-NOT-SECURE-AT-ALL]}
+courier: {smtp: {connection_uri: "smtp://127.0.0.1:1/?disable_starttls=true"}}
+log: {level: warning}

@@ -9,6 +9,7 @@ import org.glassfish.jersey.test.JerseyTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Test
+import org.radarbase.datasources.config.DataSourcesServiceConfig
 import org.radarbase.datasources.service.DataSourcesService
 
 class DataSourceResourceTest : JerseyTest() {
@@ -20,6 +21,7 @@ class DataSourceResourceTest : JerseyTest() {
                 object : AbstractBinder() {
                     override fun configure() {
                         bind(dataSourcesService).to(DataSourcesService::class.java)
+                        bind(DataSourcesServiceConfig()).to(DataSourcesServiceConfig::class.java)
                     }
                 },
             )
